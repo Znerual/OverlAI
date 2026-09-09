@@ -63,6 +63,8 @@ one-shot ([ADR-0001](docs/adr/0001-resident-daemon-with-thin-client.md),
 ## Development
 
 ```bash
+# install.sh recreates .venv without dev deps, so add them back after running it
+uv pip install --python .venv/bin/python -e '.[dev]'
 .venv/bin/python -m pytest          # the pure logic: prompts, streaming, config, clipboard formats
 ```
 
