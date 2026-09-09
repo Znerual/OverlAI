@@ -1,0 +1,17 @@
+[Unit]
+Description=OverlAI overlay daemon
+Documentation=file://__REPO__/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart="__REPO__/.venv/bin/overlai" daemon
+Restart=on-failure
+RestartSec=2
+# The daemon holds the clipboard for anything it copied, so a restart is not
+# free: see docs/adr/0002-dual-format-clipboard.md.
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target
