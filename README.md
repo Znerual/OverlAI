@@ -26,6 +26,7 @@ puts it back. The app grid remains reachable by pressing Super and typing.
 | `Super+A` | Show the overlay, or hide it if visible. Your conversation survives. |
 | `Enter` | Send the question |
 | `Shift+Enter` | Newline inside the question |
+| `Ctrl+Shift+S` | Take a screenshot as Context (same as the camera button) |
 | `Escape` | Cancel a streaming reply; press again to close and clear |
 | Window close button | Close and clear |
 
@@ -36,10 +37,36 @@ show, so the overlay never resurrects a stale thread.
 The Context box is refilled from the clipboard on every show — unless the
 clipboard is empty, in which case whatever you had stays put.
 
+## Screenshots
+
+The camera button in the header bar hides the overlay and opens GNOME's own
+screenshot picker — area selection by default, window and full screen alongside.
+Draw a region and the overlay comes back with a thumbnail attached; ✕ discards
+it. It goes to the model alongside whatever text is in the Context box, so you
+can paste a config file *and* show the error dialog complaining about it.
+
+The screenshot is held in memory only: the portal's file is deleted as soon as
+it's read, and nothing is written to disk.
+
+Two things worth knowing. A full-screen grab costs about 4100 prompt tokens and
+~8s of prefill before the first token arrives — roughly four times an area grab,
+so selecting a region is faster as well as tidier. And a screenshot travels with
+the question you attached it to, not with the whole conversation
+([ADR-0006](docs/adr/0006-a-shot-travels-with-its-own-message.md)): capture
+again for a follow-up about a different image.
+
+Only vision models can read a screenshot. The settings picker says which is
+which and whether the model is currently loaded, and sending an image to a
+text-only model is refused before the request goes out rather than answered
+from the text alone.
+
 ## Settings
 
 The gear icon: model, quantization, base URL, API token, system prompt,
-temperature, max tokens, thinking on/off, and font size. Everything lives in
+temperature, max tokens, thinking on/off, and font size. The model list comes
+from LM Studio's `/api/v0/models`, which reports image support and which
+weights are resident; on any other OpenAI-compatible server it falls back to
+`/v1/models` and simply says image support is unknown. Everything lives in
 `~/.config/overlai/config.toml` (mode 600, since it holds the token).
 
 Thinking is **off** by default: `qwen3.8-27b` is a hybrid reasoning model, and

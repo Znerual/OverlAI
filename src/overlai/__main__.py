@@ -30,7 +30,7 @@ def check(config_path: str) -> int:
 
     try:
         grouped = fetch_models(config, api_key=api_key)
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         print(f"result:  {describe_error(error)}")
         return 1
 

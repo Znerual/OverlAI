@@ -61,9 +61,10 @@ def test_unknown_keys_in_the_file_are_ignored(tmp_path):
 
 
 def test_the_config_file_wins_over_the_environment():
-    assert resolve_api_key(Config(api_key="from-file"), {"LM_STUDIO_API_KEY": "env"}) == (
-        "from-file"
+    resolved = resolve_api_key(
+        Config(api_key="from-file"), {"LM_STUDIO_API_KEY": "env"}
     )
+    assert resolved == "from-file"
 
 
 def test_the_environment_is_the_fallback_when_the_file_has_no_key():

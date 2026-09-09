@@ -9,7 +9,7 @@ from collections.abc import Callable
 import gi
 
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, GObject  # noqa: E402
+from gi.repository import Gdk, GLib, GObject
 
 from .richtext import markdown_to_html
 

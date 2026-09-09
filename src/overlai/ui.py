@@ -7,13 +7,16 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk
 
-from .chat import fetch_models, stream_reply
+from .capture import take_shot
+from .chat import fetch_catalog, stream_reply
 from .clipboard import copy_reply, read_text
 from .config import CONFIG_PATH, Config, load_config, resolve_api_key, save_config
 from .conversation import Conversation
-from .prompt import build_messages
+from .models import ModelInfo
+from .prompt import build_messages, user_text
+from .shot import Shot
 from .stream import describe_error
 
 SEPARATOR = "\n\n────────\n\n"
@@ -59,7 +62,13 @@ class Overlay(Gtk.ApplicationWindow):
         self._last_reply = ""
         self._last_copied = ""
         self._pending_question = ""
+        self._pending_shot: Shot | None = None
+        self._turn_id = 0
         self._scroll_queued = False
+        self.shot: Shot | None = None
+        self._capture_cancellable: Gio.Cancellable | None = None
+        self._catalog: dict[str, ModelInfo] = {}
+        self._capturing = False
 
         self.set_default_size(800, 600)
         self._build()
@@ -75,6 +84,10 @@ class Overlay(Gtk.ApplicationWindow):
 
     def _build(self) -> None:
         header = Gtk.HeaderBar()
+        camera = Gtk.Button(icon_name="camera-photo-symbolic")
+        camera.set_tooltip_text("Take a screenshot as Context (Ctrl+Shift+S)")
+        camera.connect("clicked", lambda _button: self.capture())
+        header.pack_end(camera)
         gear = Gtk.Button(icon_name="emblem-system-symbolic")
         gear.set_tooltip_text("Settings")
         gear.connect("clicked", lambda _button: SettingsDialog(self).present())
@@ -86,6 +99,24 @@ class Overlay(Gtk.ApplicationWindow):
         body.set_margin_bottom(10)
         body.set_margin_start(10)
         body.set_margin_end(10)
+
+        self.shot_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.shot_strip.set_visible(False)
+        self.shot_picture = Gtk.Picture(
+            content_fit=Gtk.ContentFit.CONTAIN, halign=Gtk.Align.START
+        )
+        self.shot_picture.set_size_request(160, 90)
+        frame = Gtk.Frame()
+        frame.set_child(self.shot_picture)
+        self.shot_strip.append(frame)
+        self.shot_label = Gtk.Label(xalign=0, valign=Gtk.Align.CENTER, hexpand=True)
+        self.shot_label.add_css_class("dim-label")
+        self.shot_strip.append(self.shot_label)
+        discard = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER)
+        discard.set_tooltip_text("Discard this screenshot")
+        discard.connect("clicked", lambda _button: self.set_shot(None))
+        self.shot_strip.append(discard)
+        body.append(self.shot_strip)
 
         self.context_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.context_view.add_css_class("overlai-text")
@@ -140,7 +171,14 @@ class Overlay(Gtk.ApplicationWindow):
     # --------------------------------------------------------------- lifecycle
 
     def toggle(self) -> None:
-        """The Hotkey's only action: Show if hidden, Hide if visible."""
+        """The Hotkey's only action: Show if hidden, Hide if visible.
+
+        While a Capture is pending the Overlay is hidden and the picker owns
+        the screen, so the Hotkey is the only way left to abandon it.
+        """
+        if self._capturing and self._capture_cancellable is not None:
+            self._capture_cancellable.cancel()
+            return
         if self.get_visible():
             self.set_visible(False)
         else:
@@ -156,6 +194,15 @@ class Overlay(Gtk.ApplicationWindow):
         self.present()
         self.question_view.grab_focus()
 
+    def restore_overlay(self) -> None:
+        """Show the Overlay after a Capture, without refilling Context text.
+
+        A Show refills Context from the clipboard; here the user has just
+        chosen what the Context should be, so that would fight them.
+        """
+        self.present()
+        self.question_view.grab_focus()
+
     def close_overlay(self) -> None:
         """Escape and the window's close button: Hide and Clear."""
         self.set_visible(False)
@@ -163,6 +210,12 @@ class Overlay(Gtk.ApplicationWindow):
 
     def clear(self) -> None:
         self.conversation.clear()
+        self.set_shot(None)
+        # Abandon any in-flight turn: its reply must not land in the
+        # Conversation we just emptied, and its Shot must not come back.
+        self._turn_id += 1
+        self._pending_shot = None
+        self._pending_question = ""
         self._last_reply = ""
         _set_text(self.context_view, "")
         _set_text(self.question_view, "")
@@ -189,12 +242,103 @@ class Overlay(Gtk.ApplicationWindow):
 
         read_text(self.get_clipboard(), apply)
 
+    # ----------------------------------------------------------------- capture
+
+    def capture(self) -> None:
+        """Hide the Overlay, run GNOME's picker, come back with the Shot."""
+        if self._capturing or self._streaming:
+            return
+        self._capturing = True
+        self._capture_cancellable = Gio.Cancellable()
+        self.status.set_text("Select an area…")
+        self.set_visible(False)
+
+        def done(shot: Shot | None, error: str | None) -> None:
+            self._capturing = False
+            if shot is not None:
+                self.set_shot(shot)
+                self.status.set_text(f"Screenshot attached ({shot.label()}).")
+            elif error:
+                self.status.set_text(error)
+            else:
+                self.status.set_text("")
+            self.restore_overlay()
+
+        try:
+            take_shot(done, self._capture_cancellable)
+        except Exception as error:
+            # Nothing async was started, so nothing else will give the window
+            # back. Without this the Overlay stays hidden and the camera
+            # button is dead for the rest of the Daemon's life.
+            self._capturing = False
+            self.status.set_text(f"Screenshot failed: {error}")
+            self.restore_overlay()
+
+    def set_shot(self, shot: Shot | None) -> None:
+        self.shot = shot
+        self.shot_strip.set_visible(shot is not None)
+        if shot is None:
+            self.shot_picture.set_paintable(None)
+            self.shot_label.set_text("")
+            return
+        self.shot_label.set_text(shot.label())
+        try:
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(shot.png))
+        except GLib.Error:
+            self.shot_picture.set_paintable(None)
+        else:
+            self.shot_picture.set_paintable(texture)
+
+    @property
+    def catalog(self) -> dict[str, ModelInfo]:
+        """What is known about the server's Models; empty until first fetched."""
+        return self._catalog
+
+    def set_catalog(self, catalog: dict[str, ModelInfo]) -> bool:
+        # Replaced wholesale, not merged: a Model removed from the server
+        # should stop appearing here.
+        self._catalog = catalog
+        return False
+
+    def refresh_catalog(self) -> None:
+        """Learn in the background which Models can read a Shot."""
+        config, api_key = self.config, resolve_api_key(self.config)
+
+        def work() -> None:
+            try:
+                catalog = fetch_catalog(config, api_key=api_key)
+            except Exception:
+                return
+            GLib.idle_add(self.set_catalog, catalog)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _shot_refusal(self) -> str | None:
+        """Why this Shot cannot be sent to this Model, if it cannot.
+
+        Silence when the catalog is unknown: guessing would block a Model the
+        server may well be able to use.
+        """
+        if self.shot is None:
+            return None
+        info = self._catalog.get(self.config.model)
+        if info is None or info.vision is not False:
+            return None
+        return (
+            f"{self.config.model} cannot read images. Pick a vision model in "
+            "settings, or discard the screenshot."
+        )
+
     # ------------------------------------------------------------------- input
 
-    def _on_window_key(self, _controller, keyval, _keycode, _state) -> bool:
+    def _on_window_key(self, _controller, keyval, _keycode, state) -> bool:
+        wanted = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        if keyval in (Gdk.KEY_S, Gdk.KEY_s) and state & wanted == wanted:
+            self.capture()
+            return True
         if keyval != Gdk.KEY_Escape:
             return False
-        if self._streaming:
+        if self._streaming and not self._cancelled:
             # First press cancels the request, a second one closes.
             self._cancelled = True
             self.status.set_text("Cancelled.")
@@ -218,26 +362,44 @@ class Overlay(Gtk.ApplicationWindow):
         question = _text(self.question_view).strip()
         if not question:
             return
+        refusal = self._shot_refusal()
+        if refusal:
+            self.status.set_text(refusal)
+            return
 
-        context = _text(self.context_view) if self.conversation.is_first_turn else ""
+        history = list(self.conversation.messages)
+        first_turn = self.conversation.is_first_turn
+        context = _text(self.context_view) if first_turn else ""
         messages = build_messages(
             system=self.config.system_prompt,
             context=context,
             question=question,
-            history=list(self.conversation.messages),
+            history=history,
+            first_turn=first_turn,
+            shot=self.shot,
         )
-        self.conversation.add_user(messages[-1]["content"], now=time.monotonic())
+        # History keeps the text of the turn but not the image: a Shot travels
+        # with its own message once, and is never re-sent (ADR-0006).
+        self.conversation.add_user(
+            user_text(context=context, question=question, first_turn=first_turn),
+            now=time.monotonic(),
+        )
 
         self._begin_turn(question)
         api_key = resolve_api_key(self.config)
         threading.Thread(
-            target=self._worker, args=(messages, api_key), daemon=True
+            target=self._worker, args=(messages, api_key, self._turn_id), daemon=True
         ).start()
 
     def _begin_turn(self, question: str) -> None:
+        # A Shot is consumed here: it goes with this message and no later one,
+        # so the thumbnail must not keep implying it is still attached.
         self._streaming = True
         self._cancelled = False
+        self._turn_id += 1
         self._pending_question = question
+        self._pending_shot = self.shot
+        self.set_shot(None)
         _set_text(self.question_view, "")
         self.copy_button.set_sensitive(False)
         self.status.set_text(f"Asking {self.config.model_id}…")
@@ -245,19 +407,21 @@ class Overlay(Gtk.ApplicationWindow):
         prefix = SEPARATOR if _text(self.reply_view) else ""
         self._append(f"{prefix}› {question}\n\n")
 
-    def _worker(self, messages: list[dict[str, str]], api_key: str) -> None:
+    def _worker(
+        self, messages: list[dict[str, str]], api_key: str, turn: int
+    ) -> None:
         try:
             reply = stream_reply(
                 self.config,
                 messages,
                 api_key=api_key,
                 on_delta=lambda text: GLib.idle_add(self._append, text),
-                should_cancel=lambda: self._cancelled,
+                should_cancel=lambda: self._cancelled or turn != self._turn_id,
             )
-        except Exception as error:  # noqa: BLE001 - every failure is reportable
-            GLib.idle_add(self._fail, describe_error(error))
+        except Exception as error:
+            GLib.idle_add(self._fail, describe_error(error), turn)
         else:
-            GLib.idle_add(self._finish, reply)
+            GLib.idle_add(self._finish, reply, turn)
 
     def _append(self, text: str) -> bool:
         # Follow the stream only while the user is already at the bottom, and
@@ -283,8 +447,22 @@ class Overlay(Gtk.ApplicationWindow):
         )
         return False
 
-    def _finish(self, reply: str) -> bool:
+    def _abandoned(self, turn: int) -> bool:
+        """Whether this turn was Cleared while its request was in flight.
+
+        Its reply belongs to a Conversation that no longer exists, so it must
+        not be appended, copied, or have its Shot handed back.
+        """
+        if turn == self._turn_id:
+            return False
         self._streaming = False
+        return True
+
+    def _finish(self, reply: str, turn: int) -> bool:
+        if self._abandoned(turn):
+            return False
+        self._streaming = False
+        self._pending_shot = None
         self.conversation.add_assistant(reply, now=time.monotonic())
         self._last_reply = reply
         self.copy_button.set_sensitive(bool(reply.strip()))
@@ -298,7 +476,9 @@ class Overlay(Gtk.ApplicationWindow):
             self.status.set_text("The model returned nothing.")
         return False
 
-    def _fail(self, message: str) -> bool:
+    def _fail(self, message: str, turn: int) -> bool:
+        if self._abandoned(turn):
+            return False
         self._streaming = False
         # The failed turn was never answered: drop it, or the next request
         # sends two consecutive user messages and carries the orphan forever.
@@ -306,6 +486,8 @@ class Overlay(Gtk.ApplicationWindow):
         self.conversation.touch(now=time.monotonic())
         if not _text(self.question_view).strip():
             _set_text(self.question_view, self._pending_question)
+        if self.shot is None and self._pending_shot is not None:
+            self.set_shot(self._pending_shot)
         self.copy_button.set_sensitive(bool(self._last_reply.strip()))
         self._append(f"\n[{message}]\n")
         self.status.set_text(message)
@@ -328,7 +510,7 @@ class SettingsDialog(Gtk.Window):
         super().__init__(title="OverlAI Settings", transient_for=overlay, modal=True)
         self.overlay = overlay
         config = overlay.config
-        self._models: dict[str, list[str]] = {config.model: [config.quant]}
+        self._catalog: dict[str, ModelInfo] = dict(overlay.catalog)
         self.set_default_size(520, -1)
 
         grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -338,6 +520,9 @@ class SettingsDialog(Gtk.Window):
         self.model_drop = Gtk.DropDown.new_from_strings([config.model])
         self.quant_drop = Gtk.DropDown.new_from_strings([config.quant or "—"])
         self.model_drop.connect("notify::selected", self._on_model_selected)
+        self.quant_drop.connect(
+            "notify::selected", lambda *_: self._describe_selection()
+        )
         refresh = Gtk.Button(icon_name="view-refresh-symbolic")
         refresh.set_tooltip_text("Re-fetch the model list from the server")
         refresh.connect("clicked", lambda _button: self.refresh_models())
@@ -347,7 +532,12 @@ class SettingsDialog(Gtk.Window):
         picker.append(self.model_drop)
         picker.append(self.quant_drop)
         picker.append(refresh)
-        grid.append(_field("Model and quantization", picker))
+        picker_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        picker_box.append(picker)
+        self.capability = Gtk.Label(xalign=0, wrap=True)
+        self.capability.add_css_class("dim-label")
+        picker_box.append(self.capability)
+        grid.append(_field("Model and quantization", picker_box))
 
         self.base_url = Gtk.Entry(text=config.base_url)
         grid.append(_field("Base URL", self.base_url))
@@ -413,18 +603,21 @@ class SettingsDialog(Gtk.Window):
 
         def work() -> None:
             try:
-                grouped = fetch_models(config, api_key=api_key)
-            except Exception as error:  # noqa: BLE001
+                catalog = fetch_catalog(config, api_key=api_key)
+            except Exception as error:
                 GLib.idle_add(self.status.set_text, describe_error(error))
             else:
-                GLib.idle_add(self._populate, grouped)
+                GLib.idle_add(self._populate, catalog)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _populate(self, grouped: dict[str, list[str]]) -> bool:
-        self._models = grouped
+    def _populate(self, catalog: dict[str, ModelInfo]) -> bool:
+        # Deliberately not pushed to the Overlay: this fetch used the
+        # dialog's unsaved fields, so the catalog may describe a different
+        # server than the one the Overlay talks to. save() refreshes it.
+        self._catalog = catalog
         current = self.overlai_model()
-        names = list(grouped)
+        names = list(catalog)
         if not names:
             self.status.set_text(
                 "The server has no usable chat models loaded "
@@ -441,6 +634,7 @@ class SettingsDialog(Gtk.Window):
                 f"'{current}' is no longer on the server; showing {names[0]}."
             )
         self._sync_quants()
+        self._describe_selection()
         return False
 
     def overlai_model(self) -> str:
@@ -449,11 +643,34 @@ class SettingsDialog(Gtk.Window):
 
     def _on_model_selected(self, *_args) -> None:
         self._sync_quants()
+        self._describe_selection()
+
+    def _describe_selection(self) -> None:
+        """Say whether this Model reads images and whether it is resident.
+
+        Residency is the difference between an answer starting immediately and
+        one waiting ~20s for the server to load the weights.
+        """
+        info = self._catalog.get(self.overlai_model())
+        if info is None:
+            self.capability.set_text("")
+            return
+        if info.vision is None:
+            vision = "image support unknown"
+        else:
+            vision = "reads images" if info.vision else "text only"
+        loaded = (
+            "loaded"
+            if info.is_loaded(self._selected_quant())
+            else "not loaded — first request will wait for the server to load it"
+        )
+        self.capability.set_text(f"{vision} · {loaded}")
 
     def _sync_quants(self) -> None:
         # An unknown model means we never got a list for it; keep the saved
         # quant rather than silently saving a bare base-model id.
-        quants = self._models.get(self.overlai_model())
+        info = self._catalog.get(self.overlai_model())
+        quants = info.quants if info else None
         if quants is None:
             quants = [self.overlay.config.quant] if self.overlay.config.quant else []
         self.quant_drop.set_model(Gtk.StringList.new(quants or ["—"]))
@@ -489,4 +706,7 @@ class SettingsDialog(Gtk.Window):
         self.overlay.config = self._collect(self.overlay.config)
         save_config(self.overlay.config, self.overlay.config_path)
         self.overlay.apply_font()
+        # The backend or model may have changed, so the vision guard's
+        # knowledge is now stale.
+        self.overlay.refresh_catalog()
         self.close()

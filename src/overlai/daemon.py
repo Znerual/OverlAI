@@ -2,11 +2,12 @@
 
 import os
 import signal
+from contextlib import suppress
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk
 
 from . import ipc
 from .config import CONFIG_PATH
@@ -31,6 +32,9 @@ class OverlaiDaemon(Gtk.Application):
         # Built once and kept hidden, so a Hotkey press costs nothing but a
         # window map. The Daemon outlives every Show/Close cycle.
         self.overlay = Overlay(self, self.config_path)
+        # Constructing the Overlay does no I/O; the catalog that backs the
+        # vision guard is fetched once the Daemon is actually up.
+        self.overlay.refresh_catalog()
         self.hold()
         self._listen()
         self._handle_signals()
@@ -56,10 +60,8 @@ class OverlaiDaemon(Gtk.Application):
             self._service.close()
         path = ipc.socket_path()
         if os.path.exists(path):
-            try:
+            with suppress(OSError):
                 os.unlink(path)
-            except OSError:
-                pass
         Gtk.Application.do_shutdown(self)
 
     def _listen(self) -> None:
@@ -74,7 +76,9 @@ class OverlaiDaemon(Gtk.Application):
                 None,
             )
         except GLib.Error as error:
-            raise SystemExit(f"overlai: cannot listen on {path}: {error.message}")
+            raise SystemExit(
+                f"overlai: cannot listen on {path}: {error.message}"
+            ) from error
         service.connect("incoming", self._on_incoming)
         service.start()
         self._service = service
@@ -95,10 +99,9 @@ class OverlaiDaemon(Gtk.Application):
         except GLib.Error:
             return
         reply = self._dispatch((line or "").strip())
-        try:
+        # The Client may have given up already; that is its business.
+        with suppress(GLib.Error):
             connection.get_output_stream().write_all(f"{reply}\n".encode(), None)
-        except GLib.Error:
-            pass
 
     def _dispatch(self, command: str) -> str:
         overlay = self.overlay

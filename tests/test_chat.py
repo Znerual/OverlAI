@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from overlai.chat import fetch_models, stream_reply
+from overlai.chat import fetch_catalog, fetch_models, stream_reply, v0_url
 from overlai.config import Config
 from overlai.stream import BackendError
 
@@ -116,7 +116,9 @@ def test_an_error_mid_stream_raises_a_backend_error():
 
 def test_cancellation_stops_consuming_the_stream():
     def handler(request):
-        return sse(*[f'{{"choices":[{{"delta":{{"content":"{i}"}}}}]}}' for i in range(9)])
+        return sse(
+            *[f'{{"choices":[{{"delta":{{"content":"{i}"}}}}]}}' for i in range(9)]
+        )
 
     seen = []
     reply = stream_reply(
@@ -142,3 +144,53 @@ def test_fetch_models_returns_grouped_models():
         "a": ["q4", "q6"],
         "b": [],
     }
+
+
+def test_the_v0_url_is_derived_from_the_v1_base_url():
+    assert v0_url("http://host:1234/v1") == "http://host:1234/api/v0"
+    assert v0_url("http://host:1234/openai/v1") == "http://host:1234/openai/api/v0"
+    assert v0_url("http://host:1234") is None
+
+
+def test_the_catalog_prefers_v0_so_vision_support_is_known():
+    def handler(request):
+        assert request.url.path == "/api/v0/models"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "qwen3.8-27b@q6_k_xl", "type": "vlm", "state": "loaded"},
+                    {"id": "gpt-oss-20b", "type": "llm", "state": "not-loaded"},
+                ]
+            },
+        )
+
+    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    assert catalog["qwen3.8-27b"].vision is True
+    assert catalog["qwen3.8-27b"].is_loaded("q6_k_xl")
+    assert catalog["gpt-oss-20b"].vision is False
+
+
+def test_a_server_without_v0_falls_back_to_v1():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/api/v0/models":
+            return httpx.Response(404, text="not found")
+        return httpx.Response(200, json={"data": [{"id": "llama@q4"}]})
+
+    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    assert seen == ["/api/v0/models", "/v1/models"]
+    assert catalog["llama"].vision is None
+    assert catalog["llama"].quants == ["q4"]
+
+
+def test_a_v0_that_returns_nonsense_falls_back_too():
+    def handler(request):
+        if request.url.path == "/api/v0/models":
+            return httpx.Response(200, text="<html>not json</html>")
+        return httpx.Response(200, json={"data": [{"id": "llama"}]})
+
+    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    assert list(catalog) == ["llama"]
