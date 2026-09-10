@@ -6,6 +6,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from .audioagent import DEFAULT_ENDPOINT, MAX_PREROLL_SECONDS
 from .prompt import DEFAULT_SYSTEM_PROMPT
 from .theme import Appearance
 
@@ -65,6 +66,12 @@ class Config:
     timeout: float = 120.0
     thinking: bool = False
     idle_timeout: float = 1800.0
+    # The audio side: where AudioAgent is, and how far back a Listen reaches.
+    # Localhost is the only sensible endpoint - AudioAgent can only capture the
+    # machine it runs on - but it stays configurable for an unusual port.
+    audio_endpoint: str = DEFAULT_ENDPOINT
+    preroll_seconds: float = 30.0
+    listen_enabled: bool = True
     # Appearance: how the Overlay looks, changing nothing about what is sent.
     scheme: str = "system"
     glass: float = 0.80
@@ -74,6 +81,11 @@ class Config:
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
+        self.audio_endpoint = self.audio_endpoint.rstrip("/")
+        # AudioAgent's ring buffer is sized to its own maximum; asking for more
+        # than it can hold would silently get less, so clamp where the number
+        # is edited instead.
+        self.preroll_seconds = min(max(self.preroll_seconds, 0.0), MAX_PREROLL_SECONDS)
 
     @property
     def appearance(self) -> Appearance:

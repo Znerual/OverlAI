@@ -37,8 +37,10 @@ class OverlaiDaemon(Gtk.Application):
         # window map. The Daemon outlives every Show/Close cycle.
         self.overlay = Overlay(self, self.config_path)
         # Constructing the Overlay does no I/O; the catalog that backs the
-        # vision guard is fetched once the Daemon is actually up.
+        # vision guard, and whether a Listen can be offered at all, are both
+        # learned once the Daemon is actually up.
         self.overlay.refresh_catalog()
+        self.overlay.refresh_audio_status()
         self.hold()
         self._listen()
         self._handle_signals()
@@ -58,6 +60,10 @@ class OverlaiDaemon(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def do_shutdown(self) -> None:
+        # Withdraw the indicator: a lingering "listening" toast or tray icon
+        # would outlive the process that meant it.
+        if self.overlay is not None:
+            self.overlay.close_indicator()
         # Leave no socket behind to be mistaken for a live daemon.
         if self._service is not None:
             self._service.stop()
@@ -121,6 +127,8 @@ class OverlaiDaemon(Gtk.Application):
             overlay.set_visible(False)
         elif command == "capture":
             overlay.capture_and_show()
+        elif command == "listen":
+            overlay.listen_and_show()
         else:
             return f"unknown command: {command}"
         return "ok"

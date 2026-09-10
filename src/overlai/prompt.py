@@ -1,8 +1,11 @@
 """Turning the Context and Question into an OpenAI-style message list.
 
-Two ADRs govern this file: 0003 (Context text is delimited inside the user
-message, and sent only with the first message of a Conversation) and 0006 (a
-Shot travels with the message it was attached to, whichever turn that is).
+Three ADRs govern this file: 0003 (Context text is delimited inside the user
+message, and sent only with the first message of a Conversation), 0006 (a Shot
+travels with the message it was attached to, whichever turn that is) and 0010
+(a Transcript is a third modality of Context, and follows 0003's rule rather
+than 0006's - it is text, and re-sending minutes of it every turn would fill
+the window).
 """
 
 from typing import Any, Protocol
@@ -17,16 +20,27 @@ class HasDataUri(Protocol):
     def data_uri(self) -> str: ...
 
 
-def user_text(*, context: str, question: str, first_turn: bool) -> str:
+def user_text(
+    *, context: str, question: str, first_turn: bool, transcript: str = ""
+) -> str:
     """The textual part of a user message.
 
     This is also what gets stored in the Conversation: history keeps the text
     of a turn but never its image, so a Shot is not silently re-sent later.
+
+    Context text and a Transcript are kept in separate blocks rather than
+    concatenated. They are quoted from different places - one read, one heard -
+    and a model told which is which can be asked to compare them.
     """
-    context = context.strip()
-    if context and first_turn:
-        return f"<context>\n{context}\n</context>\n\n{question}"
-    return question
+    blocks = []
+    if first_turn:
+        context = context.strip()
+        transcript = transcript.strip()
+        if context:
+            blocks.append(f"<context>\n{context}\n</context>")
+        if transcript:
+            blocks.append(f"<transcript>\n{transcript}\n</transcript>")
+    return "\n\n".join([*blocks, question])
 
 
 def build_messages(
@@ -37,6 +51,7 @@ def build_messages(
     history: list[dict[str, Any]],
     first_turn: bool,
     shot: HasDataUri | None = None,
+    transcript: str = "",
 ) -> list[dict[str, Any]]:
     """Build the message list for one request.
 
@@ -49,7 +64,12 @@ def build_messages(
         messages.append({"role": "system", "content": system})
     messages.extend(history)
 
-    text = user_text(context=context, question=question, first_turn=first_turn)
+    text = user_text(
+        context=context,
+        question=question,
+        first_turn=first_turn,
+        transcript=transcript,
+    )
     if shot is None:
         content: Any = text
     else:

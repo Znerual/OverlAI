@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install OverlAI: venv, systemd user service, and the Super+A hotkey.
+# Install OverlAI: venv, systemd user service, the Super+A hotkey, and
+# optionally AudioAgent, the service that supplies transcripts.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,9 +8,19 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/overlai"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BINDING='<Super>a'
 CAPTURE_BINDING='<Super><Shift>a'
+LISTEN_BINDING='<Super><Control><Shift>a'
 KEY_PATH=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/overlai/
 CAPTURE_KEY_PATH=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/overlai-capture/
+LISTEN_KEY_PATH=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/overlai-listen/
 MEDIA_KEYS=org.gnome.settings-daemon.plugins.media-keys
+
+# AudioAgent supplies transcripts. Pinned to a tag, never a branch: OverlAI's
+# install must not change because a commit landed upstream.
+AUDIOAGENT_REPO=${AUDIOAGENT_REPO:-https://github.com/Znerual/AudioAgent.git}
+AUDIOAGENT_REF=${AUDIOAGENT_REF:-v0.2.0}
+AUDIOAGENT_DIR=${AUDIOAGENT_DIR:-$HOME/.local/share/audioagent}
+# Whisper large-v3-turbo plus a pyannote pipeline measure ~3.4 GiB resident.
+AUDIOAGENT_MIN_VRAM_MIB=${AUDIOAGENT_MIN_VRAM_MIB:-5000}
 
 say() { printf '\033[1m==>\033[0m %s\n' "$1"; }
 
@@ -70,7 +81,7 @@ systemctl --user enable --now overlai.service
 # --- 4. Hotkey -------------------------------------------------------------
 # Super+A is GNOME's application grid; it cannot be shared, so we take it and
 # stash the old value for uninstall.sh. See docs/adr/0004.
-say "Binding $BINDING and $CAPTURE_BINDING"
+say "Binding $BINDING, $CAPTURE_BINDING and $LISTEN_BINDING"
 OLD_GRID=$(gsettings get org.gnome.shell.keybindings toggle-application-view)
 if [[ "$OLD_GRID" != "@as []" && "$OLD_GRID" != "[]" ]]; then
   printf '%s\n' "$OLD_GRID" > "$CONFIG_DIR/app-grid-binding.bak"
@@ -102,11 +113,101 @@ register_binding "$KEY_PATH" 'OverlAI' \
   "'$REPO/.venv/bin/overlai' toggle" "$BINDING"
 register_binding "$CAPTURE_KEY_PATH" 'OverlAI screenshot' \
   "'$REPO/.venv/bin/overlai' capture" "$CAPTURE_BINDING"
+register_binding "$LISTEN_KEY_PATH" 'OverlAI listen' \
+  "'$REPO/.venv/bin/overlai' listen" "$LISTEN_BINDING"
 
-# --- 5. Verify -------------------------------------------------------------
+# --- 5. AudioAgent (optional) ---------------------------------------------
+# Transcripts come from AudioAgent, which needs a CUDA GPU, a Hugging Face
+# token with the pyannote terms accepted, and multi-gigabyte model downloads.
+# Every prerequisite is checked before anything is written, so a machine that
+# cannot run it ends up with no half-installed service rather than a broken
+# one. OverlAI itself is unaffected either way: the microphone button is simply
+# hidden. See docs/adr/0010-transcripts-come-from-audioagent.md.
+install_audioagent() {
+  local reason=""
+  command -v uv >/dev/null || reason="uv is not installed"
+  [[ -z "$reason" ]] && ! command -v git >/dev/null && reason="git is not installed"
+  if [[ -z "$reason" ]] && ! command -v nvidia-smi >/dev/null; then
+    reason="no NVIDIA GPU (nvidia-smi is not installed)"
+  fi
+  if [[ -z "$reason" ]]; then
+    local free
+    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
+    if [[ -z "$free" ]]; then
+      reason="could not read free GPU memory"
+    elif (( free < AUDIOAGENT_MIN_VRAM_MIB )); then
+      reason="only ${free} MiB of GPU memory free, ${AUDIOAGENT_MIN_VRAM_MIB} MiB needed"
+    fi
+  fi
+  if [[ -z "$reason" && -z "${HF_TOKEN:-}" ]]; then
+    reason="\$HF_TOKEN is not set (accept the terms at https://hf.co/pyannote/speaker-diarization-community-1 and export a token)"
+  fi
+  if [[ -n "$reason" ]]; then
+    say "Skipping AudioAgent: $reason"
+    echo "    OverlAI works without it; the microphone button stays hidden."
+    return 0
+  fi
+
+  say "Installing AudioAgent $AUDIOAGENT_REF into $AUDIOAGENT_DIR"
+  if [[ -d "$AUDIOAGENT_DIR/.git" ]]; then
+    git -C "$AUDIOAGENT_DIR" fetch --tags --quiet origin
+  else
+    mkdir -p "$(dirname "$AUDIOAGENT_DIR")"
+    git clone --quiet "$AUDIOAGENT_REPO" "$AUDIOAGENT_DIR"
+  fi
+  git -C "$AUDIOAGENT_DIR" checkout --quiet "$AUDIOAGENT_REF"
+
+  if [[ ! -f "$AUDIOAGENT_DIR/.env" ]]; then
+    printf 'HF_TOKEN=%s\n' "$HF_TOKEN" > "$AUDIOAGENT_DIR/.env"
+    chmod 600 "$AUDIOAGENT_DIR/.env"
+  fi
+
+  say "Syncing AudioAgent's dependencies (this downloads models on first run)"
+  (cd "$AUDIOAGENT_DIR" && uv sync --quiet)
+
+  say "Installing the AudioAgent systemd user service"
+  REPO="$AUDIOAGENT_DIR" UV="$(command -v uv)" python3 -c '
+import os, sys
+text = open(sys.argv[1]).read()
+text = text.replace("@REPO@", os.environ["REPO"]).replace("@UV@", os.environ["UV"])
+sys.stdout.write(text)
+' "$AUDIOAGENT_DIR/audioagent.service.in" > "$UNIT_DIR/audioagent.service"
+  systemctl --user daemon-reload
+  systemctl --user enable --now audioagent.service
+
+  say "AudioAgent is listening in standby on http://localhost:8010"
+  echo "    Your microphone is open from login and the last 30s of audio is"
+  echo "    held in memory. That is what lets a transcript start before you"
+  echo "    asked for one. Stop it with: systemctl --user disable --now audioagent"
+}
+
+if [[ "${OVERLAI_WITH_AUDIO:-ask}" == "no" ]]; then
+  say "Skipping AudioAgent (OVERLAI_WITH_AUDIO=no)"
+elif [[ "${OVERLAI_WITH_AUDIO:-ask}" == "yes" ]]; then
+  install_audioagent
+elif [[ -t 0 ]]; then
+  printf '\n'
+  say "Transcripts as Context need AudioAgent, a separate always-on service."
+  echo "    It holds your microphone from login and keeps the last 30s of audio"
+  echo "    in memory, which is what lets a transcript reach back in time."
+  read -r -p "    Install it? [y/N] " answer
+  [[ "$answer" =~ ^[Yy] ]] && install_audioagent || say "Skipping AudioAgent"
+else
+  say "Skipping AudioAgent (not a terminal; set OVERLAI_WITH_AUDIO=yes to install)"
+fi
+
+# A tray icon needs both a watcher on the session bus and this typelib. Without
+# it OverlAI falls back to notifications, which always work.
+if ! python3 -c 'import gi; gi.require_version("AyatanaAppIndicator3", "0.1")' 2>/dev/null; then
+  say "No tray support: listening will be announced with notifications instead"
+  echo "    For a tray icon: sudo apt install gir1.2-ayatanaappindicator3-0.1"
+  echo "    and enable an AppIndicator GNOME Shell extension."
+fi
+
+# --- 6. Verify -------------------------------------------------------------
 say "Checking the backend"
 "$REPO/.venv/bin/overlai" check || true
 
-printf '\n\033[1mDone.\033[0m Press %s to summon the overlay, %s to screenshot straight into it.\n' \
-  "$BINDING" "$CAPTURE_BINDING"
+printf '\n\033[1mDone.\033[0m Press %s to summon the overlay, %s to screenshot into it, %s to listen.\n' \
+  "$BINDING" "$CAPTURE_BINDING" "$LISTEN_BINDING"
 echo "Logs: journalctl --user -u overlai -f"

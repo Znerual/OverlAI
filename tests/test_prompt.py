@@ -98,3 +98,44 @@ def test_the_text_stored_in_history_carries_no_image():
         "<context>\nctx\n</context>\n\nq"
     )
     assert user_text(context="ctx", question="q", first_turn=False) == "q"
+
+
+# ---------- the Transcript ----------
+
+TRANSCRIPT = "[14:03:11] Laurenz: where were we\n[14:03:15] Bob: the budget"
+
+
+def test_a_transcript_is_wrapped_in_its_own_delimiters():
+    msgs = build(transcript=TRANSCRIPT, question="what did Bob want?")
+    assert msgs[1]["content"] == (
+        f"<transcript>\n{TRANSCRIPT}\n</transcript>\n\nwhat did Bob want?"
+    )
+
+
+def test_context_text_and_a_transcript_are_both_sent_and_stay_distinct():
+    msgs = build(context="the agenda", transcript=TRANSCRIPT, question="compare")
+    assert msgs[1]["content"] == (
+        "<context>\nthe agenda\n</context>\n\n"
+        f"<transcript>\n{TRANSCRIPT}\n</transcript>\n\n"
+        "compare"
+    )
+
+
+def test_a_transcript_is_sent_only_with_the_first_message_of_a_conversation():
+    msgs = build(transcript=TRANSCRIPT, question="and then?", first_turn=False)
+    assert msgs[1]["content"] == "and then?"
+
+
+def test_a_transcript_travels_alongside_a_shot():
+    class FakeShot:
+        data_uri = "data:image/png;base64,AAA"
+
+    msgs = build(transcript=TRANSCRIPT, question="both", shot=FakeShot())
+    content = msgs[1]["content"]
+    assert content[0]["type"] == "text"
+    assert "<transcript>" in content[0]["text"]
+    assert content[1]["image_url"]["url"] == "data:image/png;base64,AAA"
+
+
+def test_an_empty_transcript_adds_nothing():
+    assert build(transcript="   ", question="q")[1]["content"] == "q"

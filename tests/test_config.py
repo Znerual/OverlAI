@@ -144,3 +144,30 @@ def test_appearance_settings_round_trip(tmp_path):
     original = Config(scheme="light", glass=0.55, ui_font_size=14, text_font_size=9)
     save_config(original, str(path))
     assert load_config(str(path)) == original
+
+
+# ---------- the audio side ----------
+
+
+def test_the_audio_defaults_point_at_a_local_audioagent():
+    config = Config()
+    assert config.audio_endpoint == "http://localhost:8010"
+    assert config.preroll_seconds == 30.0
+    assert config.listen_enabled is True
+
+
+def test_the_audio_settings_survive_a_round_trip(tmp_path):
+    path = str(tmp_path / "config.toml")
+    save_config(
+        Config(audio_endpoint="http://localhost:9999/", preroll_seconds=120.0),
+        path,
+    )
+
+    config = load_config(path)
+    assert config.audio_endpoint == "http://localhost:9999"
+    assert config.preroll_seconds == 120.0
+
+
+def test_an_absurd_preroll_is_clamped_rather_than_sent():
+    assert Config(preroll_seconds=9999.0).preroll_seconds == 300.0
+    assert Config(preroll_seconds=-5.0).preroll_seconds == 0.0

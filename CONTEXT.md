@@ -1,6 +1,6 @@
 # OverlAI
 
-A keyboard-summoned overlay for sending clipboard text to a remote LM Studio server and getting an answer back onto the clipboard. Its purpose is to make consulting a local LLM a reflex rather than a task.
+A keyboard-summoned overlay for sending what you were just looking at — or just hearing — to a remote LM Studio server, and getting an answer back onto the clipboard. Its purpose is to make consulting a local LLM a reflex rather than a task.
 
 ## Language
 
@@ -27,6 +27,10 @@ _Avoid_: Open shortcut, main hotkey
 **Capture hotkey**:
 The Hotkey that begins a Capture without showing the Overlay first, then Restores it with the Shot attached. A cancelled Capture leaves nothing on screen: the Overlay never appears.
 _Avoid_: Screenshot shortcut, quick capture
+
+**Listen hotkey**:
+The Hotkey that begins and ends a Listen without showing the Overlay first, then Restores it with the Transcript attached. Pressed once it starts listening; pressed again it stops and the Overlay appears.
+_Avoid_: Record shortcut, mic hotkey
 
 ## Overlay lifecycle
 
@@ -57,7 +61,7 @@ The ordered exchange of messages within one Show/Close cycle. Never persisted to
 _Avoid_: Session, history, thread, chat
 
 **Context**:
-The material a Question is *about*: Context text, a Shot, or both. Distinguished from the Question by authorship — Context is quoted from elsewhere, the Question is written by the user.
+The material a Question is *about*: Context text, a Shot, a Transcript, or any combination of the three. Distinguished from the Question by authorship — Context is quoted from elsewhere, the Question is written by the user.
 _Avoid_: Input, selection, prompt, payload
 
 **Context text**:
@@ -71,6 +75,30 @@ _Avoid_: Screenshot, capture, image, attachment, grab
 **Capture**:
 The act of obtaining a Shot: the Overlay is not on screen, GNOME's own screenshot picker opens through the desktop portal, and the Overlay is Restored with the result attached. Reached from the camera button, from within the Overlay, or from the Capture hotkey with the Overlay never shown. A Capture the user cancels changes nothing, and is refused outright while a Reply is streaming.
 _Avoid_: Snip, grab, screenshot (as a verb)
+
+**Transcript**:
+The spoken half of Context: attributed speech from AudioAgent, held as an ordered list of Turns rather than as text, because a Turn carries the voice print its Speaker was matched to and the Overlay can name it. At most one Transcript is attached at a time. Never written to disk by us.
+_Avoid_: Recording, audio, transcription, dictation
+
+**Turn**:
+One stretch of speech in a Transcript: a Speaker, what they said, when they said it, and which Role it arrived on. Borrowed from AudioAgent's language deliberately, with the same meaning.
+_Avoid_: Line, segment, utterance
+
+**Speaker**:
+The person a Turn is attributed to. Either a name AudioAgent has resolved, or unresolved — `Unknown`, or a minted label like `SPEAKER_03`. An unresolved Speaker is the only one the Overlay offers to name.
+_Avoid_: Voice, participant, person
+
+**Role**:
+Which side a Turn arrived from — the microphone or the system output. AudioAgent's word. Shown only where the Speaker is unresolved, since a name is more use than a side.
+_Avoid_: Channel, track, source
+
+**Listen**:
+The act of obtaining a Transcript: the Overlay is not on screen, AudioAgent is asked to listen, and a second press stops it and Restores the Overlay with the Transcript attached. Reached from the microphone button or from the Listen hotkey. Unlike a Capture, a Listen reaches *backwards*: it begins with the Pre-roll, audio AudioAgent had already buffered before the request existed.
+_Avoid_: Record, capture (reserved for Shots), dictate
+
+**Pre-roll**:
+How far back a Listen reaches — the audio already buffered when it began. Part of the Preset.
+_Avoid_: Lookback, backfill, history, buffer
 
 **Question**:
 The user's own instruction — the contents of the Question field. What distinguishes it from Context is authorship: the Question is written by the user, the Context is quoted from elsewhere.
@@ -87,7 +115,7 @@ _Avoid_: Reasoning, chain of thought, scratchpad
 ## Configuration
 
 **Preset**:
-The single editable set of settings, covering both what to ask — Model, Quant, temperature, max tokens, system prompt, Thinking on/off — and the Appearance. Lives in the config file; there is exactly one, and it is edited through the settings button.
+The single editable set of settings, covering what to ask — Model, Quant, temperature, max tokens, system prompt, Thinking on/off — where to listen (the AudioAgent endpoint, the Pre-roll, the Listen cap), and the Appearance. Lives in the config file; there is exactly one, and it is edited through the settings button.
 _Avoid_: Profile, config, options
 
 **Appearance**:
@@ -103,7 +131,7 @@ The Overlay's translucency: a see-through frame with Panels held at a higher opa
 _Avoid_: Transparency, opacity, blur (there is no blur)
 
 **Panel**:
-One of the three regions holding text — Context, Question, Reply. What distinguishes a Panel from the frame around it is that a Panel must stay readable over anything the Glass reveals.
+One of the regions holding text — Context, Question, Transcript, Reply. What distinguishes a Panel from the frame around it is that a Panel must stay readable over anything the Glass reveals.
 _Avoid_: Box, field, card
 
 **Model**:
@@ -117,3 +145,17 @@ _Avoid_: Multimodal model, VLM, image model
 **Quant**:
 The quantization variant of a Model, the suffix after `@` in a server model id (`q6_k_xl`). Chosen separately from the Model; some Models have none.
 _Avoid_: Variant, precision, quantisation (use the short form)
+
+## The audio side
+
+**AudioAgent**:
+The separate always-on service that owns the microphone, the models and the Speakers. OverlAI is only its client: it holds no audio, loads no models, and stores no voice prints. Named as itself, never as "the backend" — that is the LM Studio server.
+_Avoid_: The audio server, the transcription backend
+
+**Centroid**:
+AudioAgent's persistent voice print for one Speaker. OverlAI never holds or stores one; it only passes the id back when naming a Speaker, so that naming is permanent and applies wherever that voice was heard before.
+_Avoid_: Embedding, voiceprint, fingerprint
+
+**Standby**:
+AudioAgent buffering audio with nothing being transcribed. AudioAgent's word, and a precondition rather than a thing OverlAI does: without it there is no Pre-roll.
+_Avoid_: Idle, listening (reserve "listening" for an open Listen)

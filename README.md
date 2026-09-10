@@ -5,13 +5,18 @@ your clipboard is already in the Context box, type a question, press Enter. The
 answer streams in and lands back on your clipboard — as rich text for Word and
 as raw Markdown for your editor.
 
+Context can also be a screenshot, or a transcript of what was just said — both
+sides of the conversation, attributed to named speakers, reaching back thirty
+seconds before you asked for it. Or all three at once.
+
 ## Install
 
 ```bash
 ./install.sh
 ```
 
-That creates the venv, installs the systemd user service, and binds Super+A.
+That creates the venv, installs the systemd user service, binds Super+A, and
+offers to install [AudioAgent](#transcripts), which supplies transcripts.
 It reads `$LM_STUDIO_API_KEY` from your environment once and copies it into
 `~/.config/overlai/config.toml`; the daemon itself never sees your `.bashrc`.
 
@@ -25,9 +30,11 @@ puts it back. The app grid remains reachable by pressing Super and typing.
 | --- | --- |
 | `Super+A` | Show the overlay, or hide it if visible. Your conversation survives. |
 | `Super+Shift+A` | Screenshot straight into the overlay: the picker opens first, the window appears after with the shot attached. Cancel it and nothing appears at all. |
+| `Super+Ctrl+Shift+A` | Start listening. Press again to stop; the overlay appears with the transcript attached. |
 | `Enter` | Send the question |
 | `Shift+Enter` | Newline inside the question |
 | `Ctrl+Shift+S` | Take a screenshot as Context (same as the camera button) |
+| `Ctrl+Shift+L` | Start or stop listening (same as the microphone button) |
 | `Escape` | Cancel a streaming reply; press again to close and clear |
 | Window close button | Close and clear |
 
@@ -78,10 +85,46 @@ between light and dark re-themes a running overlay immediately.
 The two text sizes are seeded from your GNOME font settings on first run, so the
 sliders are an override rather than a correction.
 
+## Transcripts
+
+The microphone button starts a Listen. Press it again and the overlay comes back
+with the transcript attached: one timeline, both sides of the conversation, each
+turn named — and it **begins thirty seconds before you pressed it**.
+
+That works because transcription is not OverlAI's job. It comes from
+[AudioAgent](https://github.com/Znerual/AudioAgent), a separate service that
+holds the microphone and the system output monitor, keeps the last thirty
+seconds in memory, and transcribes on request with `faster-whisper` and
+`pyannote`. It also owns the voice prints, so speakers arrive already named —
+and clicking an unnamed one (`SPEAKER_03`) names the *voice*, permanently, so
+every later recording recognises it.
+
+Two things worth knowing before you turn it on:
+
+- **Your microphone is open from login**, and the last thirty seconds of
+  everything said near the machine is always in memory. That is what lets a
+  transcript reach backwards. Nothing is transcribed or written until you ask.
+  A tray icon or a notification shows whenever a Listen is running.
+- OverlAI needs AudioAgent to be **running on the same machine** — it can only
+  hear what that machine hears. Without it, the microphone button is hidden and
+  nothing else changes.
+
+The installer checks for a CUDA GPU with enough free memory and an `$HF_TOKEN`
+with the [pyannote terms](https://hf.co/pyannote/speaker-diarization-community-1)
+accepted, and skips the whole step cleanly if either is missing. Install it
+later with `OVERLAI_WITH_AUDIO=yes ./install.sh`.
+
+The transcript panel is not editable: naming a speaker needs the voice print
+behind each turn, so corrections belong in AudioAgent's own UI at
+`http://localhost:8010`, which keeps the recording. See
+[ADR-0010](docs/adr/0010-transcripts-come-from-audioagent.md) and
+[ADR-0011](docs/adr/0011-a-listen-reaches-backwards.md).
+
 ## Settings
 
 The gear icon: model, quantization, base URL, API token, system prompt,
-temperature, max tokens, thinking on/off, and font size. The model list comes
+temperature, max tokens, thinking on/off, font size, and — under Listening —
+the AudioAgent endpoint and how far back a transcript reaches. The model list comes
 from LM Studio's `/api/v0/models`, which reports image support and which
 weights are resident; on any other OpenAI-compatible server it falls back to
 `/v1/models` and simply says image support is unknown. Everything lives in
@@ -122,4 +165,6 @@ decisions that would otherwise look arbitrary.
 
 No keystroke injection into other applications (that needs `ydotool` and root),
 and no conversation history on disk — your clipboard often holds things that
-should not end up in a file you forget about.
+should not end up in a file you forget about. Transcripts are the one
+asymmetry: OverlAI's copy dies with the conversation, but AudioAgent archives
+the recording on its own side, where you can search it later.

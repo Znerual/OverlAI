@@ -10,12 +10,21 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
+from .audioagent import (
+    MAX_PREROLL_SECONDS,
+    AudioAgentError,
+    listen_start,
+    listen_stop,
+    probe,
+    rename_speaker,
+)
 from .capture import take_shot
 from .chat import fetch_catalog, stream_reply
 from .clipboard import copy_reply, read_text
 from .config import CONFIG_PATH, Config, load_config, resolve_api_key, save_config
 from .conversation import Conversation
 from .desktop import desktop_prefers_dark, watch_color_scheme
+from .indicator import build_indicator
 from .models import ModelInfo
 from .prompt import build_messages, user_text
 from .shot import Shot
@@ -30,6 +39,7 @@ from .theme import (
     build_css,
     scheme_index,
 )
+from .transcript import Transcript
 
 SEPARATOR = "\n\n────────\n\n"
 # The order the Scheme rows appear in, mapping row index to stored value.
@@ -97,6 +107,11 @@ class Overlay(Gtk.ApplicationWindow):
         self._capture_cancellable: Gio.Cancellable | None = None
         self._catalog: dict[str, ModelInfo] = {}
         self._capturing = False
+        self.transcript: Transcript | None = None
+        self._listen_id: str | None = None
+        self._listening = False
+        self._transcribing = False
+        self._indicator = None
 
         self.add_css_class("overlai")
         self.set_default_size(900, 560)
@@ -117,6 +132,12 @@ class Overlay(Gtk.ApplicationWindow):
         camera.set_tooltip_text("Take a screenshot as Context (Ctrl+Shift+S)")
         camera.connect("clicked", lambda _button: self.capture())
         header.pack_end(camera)
+        self.mic_button = Gtk.Button(icon_name="audio-input-microphone-symbolic")
+        self.mic_button.set_tooltip_text(
+            "Listen and attach the transcript as Context (Ctrl+Shift+L)"
+        )
+        self.mic_button.connect("clicked", lambda _button: self.listen_toggle())
+        header.pack_end(self.mic_button)
         gear = Gtk.Button(icon_name="emblem-system-symbolic")
         gear.set_tooltip_text("Settings")
         gear.connect("clicked", lambda _button: SettingsDialog(self).present())
@@ -149,6 +170,30 @@ class Overlay(Gtk.ApplicationWindow):
         discard.connect("clicked", lambda _button: self.set_shot(None))
         self.shot_strip.append(discard)
         body.append(self.shot_strip)
+
+        self.transcript_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.transcript_box.set_visible(False)
+        strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.transcript_label = Gtk.Label(xalign=0, hexpand=True)
+        self.transcript_label.add_css_class("overlai-hint")
+        strip.append(self.transcript_label)
+        drop_transcript = Gtk.Button(
+            icon_name="window-close-symbolic", valign=Gtk.Align.CENTER
+        )
+        drop_transcript.set_tooltip_text("Discard this transcript")
+        drop_transcript.connect("clicked", lambda _button: self.set_transcript(None))
+        strip.append(drop_transcript)
+        self.transcript_box.append(strip)
+        self.transcript_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.transcript_list.add_css_class("overlai-input")
+        self.transcript_box.append(
+            _scrolled(self.transcript_list, min_height=110)
+        )
+        transcript_panel = _field("Transcript", self.transcript_box)
+        transcript_panel.add_css_class("overlai-input")
+        self.transcript_panel = transcript_panel
+        transcript_panel.set_visible(False)
+        body.append(transcript_panel)
 
         self.context_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.context_view.add_css_class("overlai-input")
@@ -256,6 +301,7 @@ class Overlay(Gtk.ApplicationWindow):
         ):
             self.clear()
         self._fill_context_from_clipboard()
+        self.refresh_audio_status()
         self.present()
         self.question_view.grab_focus()
 
@@ -276,6 +322,7 @@ class Overlay(Gtk.ApplicationWindow):
     def clear(self) -> None:
         self.conversation.clear()
         self.set_shot(None)
+        self.set_transcript(None)
         # Abandon any in-flight turn: its reply must not land in the
         # Conversation we just emptied, and its Shot must not come back.
         self._turn_id += 1
@@ -366,6 +413,311 @@ class Overlay(Gtk.ApplicationWindow):
         else:
             self.shot_picture.set_paintable(texture)
 
+    # --------------------------------------------------------------- listening
+
+    def listen_and_show(self) -> None:
+        """The Listen hotkey: begin or end a Listen, Overlay never shown first.
+
+        The staleness rule is applied here as it is on Show, so a Transcript
+        taken hours later does not join a conversation about something else.
+        """
+        if not self._listening and self.conversation.is_stale(
+            now=time.monotonic(), idle_timeout=self.config.idle_timeout
+        ):
+            self.clear()
+        self.listen_toggle()
+
+    def listen_toggle(self) -> None:
+        """One control for both ends of a Listen: start, then stop."""
+        if self._transcribing:
+            return
+        if self._listening:
+            self._stop_listening()
+        else:
+            self._start_listening()
+
+    def _start_listening(self) -> None:
+        if self._streaming:
+            self.status.set_text("Wait for the reply to finish first.")
+            return
+        if not self.config.listen_enabled:
+            self.status.set_text("Listening is switched off in settings.")
+            return
+
+        endpoint = self.config.audio_endpoint
+        preroll = self.config.preroll_seconds
+        self._listening = True
+        self._set_mic_state()
+        self.status.set_text("Starting to listen…")
+
+        def work() -> None:
+            try:
+                listening = listen_start(endpoint, preroll_seconds=preroll)
+            except AudioAgentError as error:
+                GLib.idle_add(self._listen_failed, str(error))
+            else:
+                GLib.idle_add(self._listen_began, listening)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _listen_began(self, listening) -> bool:
+        self._listen_id = listening.listen_id
+        if listening.source == "session":
+            self.status.set_text("Listening — a recording was already running.")
+        elif listening.short_preroll:
+            # A restart empties the ring buffer; better said than silently
+            # missing the thirty seconds the user was counting on.
+            self.status.set_text(
+                "Listening — no buffered audio yet, so this starts from now."
+            )
+        else:
+            self.status.set_text(
+                f"Listening — {listening.preroll_seconds:.0f}s of history included."
+            )
+        return False
+
+    def _stop_listening(self) -> None:
+        listen_id = self._listen_id
+        if listen_id is None:
+            # start failed, or never answered; the button must still recover.
+            self._listening = False
+            self._set_mic_state()
+            return
+
+        endpoint = self.config.audio_endpoint
+        self._listening = False
+        self._transcribing = True
+        self._listen_id = None
+        self._set_mic_state()
+        self.status.set_text("Transcribing…")
+        self.restore_overlay()
+
+        def work() -> None:
+            try:
+                transcript = listen_stop(endpoint, listen_id=listen_id)
+            except AudioAgentError as error:
+                GLib.idle_add(self._listen_failed, str(error))
+            else:
+                GLib.idle_add(self._listen_done, transcript)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _listen_done(self, transcript: Transcript) -> bool:
+        self._transcribing = False
+        self._set_mic_state()
+        if transcript.is_empty:
+            self.status.set_text("Nothing was said.")
+        else:
+            self.set_transcript(transcript)
+            self.status.set_text(f"Transcript attached ({transcript.label()}).")
+        self.restore_overlay()
+        return False
+
+    def _listen_failed(self, message: str) -> bool:
+        self._listening = False
+        self._transcribing = False
+        self._listen_id = None
+        self._set_mic_state()
+        self.status.set_text(message)
+        self.restore_overlay()
+        return False
+
+    @property
+    def indicator(self):
+        """Something visible whenever audio is being listened to.
+
+        A Listen runs with this window off screen, so without this there is
+        nothing at all to see. Built on first use rather than in the
+        constructor: acquiring it touches the session bus, and constructing
+        the Overlay is meant to do no I/O.
+        """
+        if self._indicator is None:
+            self._indicator = build_indicator(
+                on_toggle=self.toggle,
+                on_listen=self.listen_toggle,
+                on_quit=self.get_application().quit,
+            )
+        return self._indicator
+
+    def close_indicator(self) -> None:
+        """Withdraw the indicator, if one was ever built.
+
+        Not via the property: building one during shutdown to close it would
+        be absurd.
+        """
+        if self._indicator is not None:
+            self._indicator.close()
+            self._indicator = None
+
+    def _set_mic_state(self) -> None:
+        self.indicator.set_state(
+            listening=self._listening, transcribing=self._transcribing
+        )
+        listening = self._listening or self._transcribing
+        self.mic_button.set_icon_name(
+            "media-playback-stop-symbolic"
+            if listening
+            else "audio-input-microphone-symbolic"
+        )
+        self.mic_button.set_sensitive(not self._transcribing)
+        if self._listening:
+            self.mic_button.set_tooltip_text("Stop listening (Ctrl+Shift+L)")
+        elif self._transcribing:
+            self.mic_button.set_tooltip_text("Transcribing…")
+        else:
+            self.mic_button.set_tooltip_text(
+                "Listen and attach the transcript as Context (Ctrl+Shift+L)"
+            )
+
+    def refresh_audio_status(self) -> None:
+        """Learn in the background whether a Listen can be offered at all.
+
+        An absent AudioAgent is a disabled button with a reason, not an error
+        after the fact.
+        """
+        if not self.config.listen_enabled:
+            self.mic_button.set_visible(False)
+            return
+        endpoint = self.config.audio_endpoint
+
+        def work() -> None:
+            status = probe(endpoint)
+            GLib.idle_add(self._apply_audio_status, status)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_audio_status(self, status) -> bool:
+        self.mic_button.set_visible(True)
+        if self._listening or self._transcribing:
+            return False
+        self.mic_button.set_sensitive(status.available)
+        if not status.available:
+            self.mic_button.set_tooltip_text(status.reason)
+        else:
+            self._set_mic_state()
+        return False
+
+    # ------------------------------------------------------------- transcripts
+
+    def set_transcript(self, transcript: Transcript | None) -> None:
+        self.transcript = transcript
+        visible = transcript is not None and not transcript.is_empty
+        self.transcript_panel.set_visible(visible)
+        self.transcript_box.set_visible(visible)
+
+        child = self.transcript_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.transcript_list.remove(child)
+            child = nxt
+        if not visible:
+            self.transcript_label.set_text("")
+            return
+
+        self.transcript_label.set_text(transcript.label())
+        for turn in transcript.turns:
+            self.transcript_list.append(self._turn_row(turn))
+
+    def _turn_row(self, turn) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_margin_top(2)
+        row.set_margin_bottom(2)
+        clock = Gtk.Label(label=turn.clock, xalign=0, valign=Gtk.Align.START)
+        clock.add_css_class("overlai-hint")
+        row.append(clock)
+
+        if turn.can_be_named:
+            # The only Speakers worth offering to name are the ones with a
+            # voice print and no name on it.
+            speaker = Gtk.Button(label=turn.label)
+            speaker.add_css_class("flat")
+            speaker.set_valign(Gtk.Align.START)
+            speaker.set_tooltip_text(f"Name this voice ({turn.label})")
+            speaker.connect(
+                "clicked", lambda _b, name=turn.speaker: self._ask_speaker_name(name)
+            )
+        else:
+            speaker = Gtk.Label(label=turn.label, xalign=0, valign=Gtk.Align.START)
+            speaker.add_css_class("overlai-hint")
+        row.append(speaker)
+
+        said = Gtk.Label(label=turn.text, xalign=0, hexpand=True, wrap=True)
+        said.set_selectable(True)
+        row.append(said)
+        return row
+
+    def _ask_speaker_name(self, speaker: str) -> None:
+        transcript = self.transcript
+        if transcript is None:
+            return
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=f"Name {speaker}",
+            body=(
+                "This names the voice itself, in AudioAgent, so every later "
+                "recording recognises it. It also renames this transcript's "
+                "own recording. Recordings already stored keep the old label."
+            ),
+        )
+        entry = Gtk.Entry(placeholder_text="Name")
+        entry.set_margin_top(8)
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("name", "Name")
+        dialog.set_default_response("name")
+        dialog.set_response_appearance("name", Adw.ResponseAppearance.SUGGESTED)
+
+        def answered(_dialog, response: str) -> None:
+            if response != "name":
+                return
+            name = entry.get_text().strip()
+            if name:
+                self._rename_speaker(speaker, name)
+
+        dialog.connect("response", answered)
+        dialog.present()
+
+    def _rename_speaker(self, speaker: str, name: str) -> None:
+        transcript = self.transcript
+        if transcript is None or transcript.session_id is None:
+            self.status.set_text("This transcript has no recording to rename in.")
+            return
+        turn = next(
+            (t for t in transcript.turns if t.speaker == speaker and t.entry_id), None
+        )
+        if turn is None:
+            self.status.set_text(f"No turn of {speaker} can be named.")
+            return
+
+        endpoint = self.config.audio_endpoint
+        session_id = transcript.session_id
+        entry_id = turn.entry_id
+        self.status.set_text(f"Naming {speaker} as {name}…")
+
+        def work() -> None:
+            try:
+                rename_speaker(
+                    endpoint,
+                    session_id=session_id,
+                    entry_id=entry_id,
+                    speaker=speaker,
+                    name=name,
+                )
+            except AudioAgentError as error:
+                GLib.idle_add(
+                    self.status.set_text, f"Could not name {speaker}: {error}"
+                )
+            else:
+                GLib.idle_add(self._speaker_renamed, speaker, name)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _speaker_renamed(self, speaker: str, name: str) -> bool:
+        if self.transcript is not None:
+            self.set_transcript(self.transcript.renamed(speaker, name))
+        self.status.set_text(f"{speaker} is now {name}, for every recording.")
+        return False
+
     @property
     def catalog(self) -> dict[str, ModelInfo]:
         """What is known about the server's Models; empty until first fetched."""
@@ -413,6 +765,9 @@ class Overlay(Gtk.ApplicationWindow):
         if keyval in (Gdk.KEY_S, Gdk.KEY_s) and state & wanted == wanted:
             self.capture()
             return True
+        if keyval in (Gdk.KEY_L, Gdk.KEY_l) and state & wanted == wanted:
+            self.listen_toggle()
+            return True
         if keyval != Gdk.KEY_Escape:
             return False
         if self._streaming and not self._cancelled:
@@ -447,6 +802,9 @@ class Overlay(Gtk.ApplicationWindow):
         history = list(self.conversation.messages)
         first_turn = self.conversation.is_first_turn
         context = _text(self.context_view) if first_turn else ""
+        transcript = ""
+        if first_turn and self.transcript is not None:
+            transcript = self.transcript.as_text()
         messages = build_messages(
             system=self.config.system_prompt,
             context=context,
@@ -454,11 +812,17 @@ class Overlay(Gtk.ApplicationWindow):
             history=history,
             first_turn=first_turn,
             shot=self.shot,
+            transcript=transcript,
         )
         # History keeps the text of the turn but not the image: a Shot travels
         # with its own message once, and is never re-sent (ADR-0006).
         self.conversation.add_user(
-            user_text(context=context, question=question, first_turn=first_turn),
+            user_text(
+                context=context,
+                question=question,
+                first_turn=first_turn,
+                transcript=transcript,
+            ),
             now=time.monotonic(),
         )
 
@@ -600,9 +964,11 @@ class SettingsDialog(Adw.PreferencesWindow):
         self._loading = True
 
         self.add(self._backend_page())
+        self.add(self._audio_page())
         self.add(self._appearance_page())
         self._loading = False
         self.refresh_models()
+        self.refresh_audio()
 
     # ------------------------------------------------------------------ pages
 
@@ -679,6 +1045,82 @@ class SettingsDialog(Adw.PreferencesWindow):
         request.add(self.thinking_row)
         page.add(request)
         return page
+
+    def _audio_page(self) -> Adw.PreferencesPage:
+        config = self.overlay.config
+        page = Adw.PreferencesPage(
+            title="Listening", icon_name="audio-input-microphone-symbolic"
+        )
+
+        group = Adw.PreferencesGroup(
+            title="AudioAgent",
+            description=(
+                "Transcripts come from AudioAgent, which must be running on "
+                "this machine — it can only hear what this machine hears."
+            ),
+        )
+        self.listen_row = Adw.SwitchRow(
+            title="Offer transcripts as Context",
+            subtitle="Hides the microphone button when off",
+            active=config.listen_enabled,
+        )
+        self.listen_row.connect("notify::active", self._on_audio_changed)
+        group.add(self.listen_row)
+
+        self.audio_endpoint_row = Adw.EntryRow(
+            title="Endpoint", text=config.audio_endpoint
+        )
+        self._commit_on_focus_out(self.audio_endpoint_row, self._on_audio_changed)
+        group.add(self.audio_endpoint_row)
+
+        self.audio_status_row = Adw.ActionRow(title="Status", subtitle="…")
+        check = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER)
+        check.set_tooltip_text("Check whether AudioAgent is listening")
+        check.connect("clicked", lambda _button: self.refresh_audio())
+        self.audio_status_row.add_suffix(check)
+        group.add(self.audio_status_row)
+        page.add(group)
+
+        listen = Adw.PreferencesGroup(
+            title="A Listen",
+            description=(
+                "History is audio AudioAgent had already buffered, so a "
+                "transcript can start before you asked for one."
+            ),
+        )
+        self.preroll_row = Adw.SpinRow.new_with_range(0, MAX_PREROLL_SECONDS, 5)
+        self.preroll_row.set_title("History to include")
+        self.preroll_row.set_subtitle("Seconds")
+        self.preroll_row.set_value(config.preroll_seconds)
+        self.preroll_row.connect("notify::value", self._on_setting_changed)
+        listen.add(self.preroll_row)
+        page.add(listen)
+        return page
+
+    def refresh_audio(self) -> None:
+        self.audio_status_row.set_subtitle("Checking…")
+        endpoint = self.audio_endpoint_row.get_text().strip()
+
+        def work() -> None:
+            status = probe(endpoint)
+            GLib.idle_add(self._show_audio_status, status)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_audio_status(self, status) -> bool:
+        if status.available:
+            self.audio_status_row.set_subtitle(
+                f"Listening, {status.preroll_hint}"
+                + ("" if status.models_loaded else ", models load on demand")
+            )
+        else:
+            self.audio_status_row.set_subtitle(status.reason)
+        return False
+
+    def _on_audio_changed(self, *_args) -> None:
+        self._on_setting_changed()
+        self.refresh_audio()
+        self.overlay.refresh_audio_status()
 
     def _appearance_page(self) -> Adw.PreferencesPage:
         config = self.overlay.config
@@ -787,6 +1229,9 @@ class SettingsDialog(Adw.PreferencesWindow):
             timeout=base.timeout,
             thinking=self.thinking_row.get_active(),
             idle_timeout=base.idle_timeout,
+            audio_endpoint=self.audio_endpoint_row.get_text().strip(),
+            preroll_seconds=self.preroll_row.get_value(),
+            listen_enabled=self.listen_row.get_active(),
             system_prompt=_text(self.system_prompt),
             scheme=SCHEME_ORDER[self.scheme_row.get_selected()],
             glass=self.glass_row.get_value(),
