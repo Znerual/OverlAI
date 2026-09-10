@@ -13,12 +13,20 @@ The resident process that owns the Overlay, holds the Conversation, and serves t
 _Avoid_: Server, background app, service (reserve "service" for the systemd unit)
 
 **Client**:
-The short-lived process the Hotkey launches. It does nothing but poke the Daemon's socket and exit.
+The short-lived process a Hotkey launches. It does nothing but poke the Daemon's socket and exit.
 _Avoid_: Launcher, trigger, stub
 
 **Hotkey**:
-The GNOME custom keybinding that runs the Client. Pressing it toggles the Overlay between shown and hidden.
+Either of the two GNOME custom keybindings that run the Client. Never used alone where which one matters.
 _Avoid_: Shortcut, keybind, accelerator
+
+**Summon hotkey**:
+The Hotkey that toggles the Overlay between shown and hidden.
+_Avoid_: Open shortcut, main hotkey
+
+**Capture hotkey**:
+The Hotkey that begins a Capture without showing the Overlay first, then Restores it with the Shot attached. A cancelled Capture leaves nothing on screen: the Overlay never appears.
+_Avoid_: Screenshot shortcut, quick capture
 
 ## Overlay lifecycle
 
@@ -61,7 +69,7 @@ The image half of Context: one screenshot, held in memory as PNG bytes and never
 _Avoid_: Screenshot, capture, image, attachment, grab
 
 **Capture**:
-The act of obtaining a Shot: the Overlay hides, GNOME's own screenshot picker opens through the desktop portal, and the Overlay is Restored with the result attached. A Capture the user cancels changes nothing.
+The act of obtaining a Shot: the Overlay is not on screen, GNOME's own screenshot picker opens through the desktop portal, and the Overlay is Restored with the result attached. Reached from the camera button, from within the Overlay, or from the Capture hotkey with the Overlay never shown. A Capture the user cancels changes nothing, and is refused outright while a Reply is streaming.
 _Avoid_: Snip, grab, screenshot (as a verb)
 
 **Question**:
@@ -79,8 +87,24 @@ _Avoid_: Reasoning, chain of thought, scratchpad
 ## Configuration
 
 **Preset**:
-A named, editable set of request settings — Model, Quant, temperature, max tokens, system prompt, Thinking on/off, font size. Lives in the config file; there is exactly one, and it is edited through the settings button.
+The single editable set of settings, covering both what to ask — Model, Quant, temperature, max tokens, system prompt, Thinking on/off — and the Appearance. Lives in the config file; there is exactly one, and it is edited through the settings button.
 _Avoid_: Profile, config, options
+
+**Appearance**:
+The half of the Preset that governs how the Overlay looks: Scheme, Glass, and the two font sizes. Named separately because it changes nothing about what is sent to the Model.
+_Avoid_: Theme, style, look
+
+**Scheme**:
+Whether the Overlay renders dark, light, or follows the desktop's own setting. Following is the default, and a change to the desktop's setting reaches a resident Overlay immediately.
+_Avoid_: Theme, mode, dark mode
+
+**Glass**:
+The Overlay's translucency: a see-through frame with Panels held at a higher opacity behind the text. One setting drives both, and in a light Scheme it refuses to go as thin as it will in a dark one.
+_Avoid_: Transparency, opacity, blur (there is no blur)
+
+**Panel**:
+One of the three regions holding text — Context, Question, Reply. What distinguishes a Panel from the frame around it is that a Panel must stay readable over anything the Glass reveals.
+_Avoid_: Box, field, card
 
 **Model**:
 A base model offered by the LM Studio server, identified without its quantization suffix (`qwen3.8-27b`). Embedding models are not Models: they cannot answer a Question.

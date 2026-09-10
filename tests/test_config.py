@@ -40,7 +40,8 @@ def test_a_saved_config_round_trips(tmp_path):
         temperature=0.9,
         max_tokens=100,
         thinking=True,
-        font_size=14,
+        ui_font_size=14,
+        text_font_size=15,
         api_key="secret",
         system_prompt='he said "hi"\nthen left',
     )
@@ -105,3 +106,41 @@ def test_the_config_path_honours_xdg_config_home(monkeypatch):
     assert default_config_path() == "/xdg/overlai/config.toml"
     monkeypatch.delenv("XDG_CONFIG_HOME")
     assert default_config_path().endswith("/.config/overlai/config.toml")
+
+
+def test_appearance_defaults_are_glass_following_the_system():
+    config = Config()
+    assert config.scheme == "system"
+    assert config.glass == pytest.approx(0.80)
+    assert config.ui_font_size == 11
+    assert config.text_font_size == 13
+
+
+def test_the_appearance_view_carries_the_looks_and_nothing_else():
+    config = Config(scheme="dark", glass=0.6, ui_font_size=10, text_font_size=18)
+    appearance = config.appearance
+    assert (appearance.scheme, appearance.glass) == ("dark", 0.6)
+    assert (appearance.ui_font_size, appearance.text_font_size) == (10, 18)
+
+
+def test_a_config_written_before_the_two_sliders_keeps_its_font_size(tmp_path):
+    # font_size drove every font; it becomes the text size, which is the one
+    # people actually reached for the slider to change.
+    path = tmp_path / "config.toml"
+    path.write_text('model = "m"\nfont_size = 17\n')
+    config = load_config(str(path))
+    assert config.text_font_size == 17
+    assert config.ui_font_size == 11
+
+
+def test_an_explicit_text_font_size_wins_over_a_legacy_font_size(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("font_size = 17\ntext_font_size = 20\n")
+    assert load_config(str(path)).text_font_size == 20
+
+
+def test_appearance_settings_round_trip(tmp_path):
+    path = tmp_path / "config.toml"
+    original = Config(scheme="light", glass=0.55, ui_font_size=14, text_font_size=9)
+    save_config(original, str(path))
+    assert load_config(str(path)) == original

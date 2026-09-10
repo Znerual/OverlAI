@@ -7,7 +7,7 @@ a command, so it runs something tiny that says one word down this socket.
 import os
 import socket
 
-COMMANDS = ("toggle", "show", "hide", "ping")
+COMMANDS = ("toggle", "show", "hide", "capture", "ping")
 
 
 def socket_path() -> str:

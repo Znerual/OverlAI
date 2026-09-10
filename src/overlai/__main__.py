@@ -54,8 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         "command",
         nargs="?",
         default="toggle",
-        choices=["toggle", "show", "hide", "daemon", "check"],
-        help="toggle (default) is what the hotkey runs",
+        choices=["toggle", "show", "hide", "capture", "daemon", "check"],
+        help="toggle is the summon hotkey, capture the capture hotkey",
     )
     parser.add_argument("--config", default=CONFIG_PATH, help="path to config.toml")
     args = parser.parse_args(argv)

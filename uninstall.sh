@@ -5,6 +5,7 @@ set -euo pipefail
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/overlai"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 KEY_PATH=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/overlai/
+CAPTURE_KEY_PATH=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/overlai-capture/
 MEDIA_KEYS=org.gnome.settings-daemon.plugins.media-keys
 
 say() { printf '\033[1m==>\033[0m %s\n' "$1"; }
@@ -16,7 +17,9 @@ systemctl --user daemon-reload
 
 say "Removing the hotkey"
 EXISTING=$(gsettings get $MEDIA_KEYS custom-keybindings)
-CLEANED=$(printf '%s' "$EXISTING" | sed -e "s|'$KEY_PATH', ||" -e "s|, '$KEY_PATH'||" -e "s|'$KEY_PATH'||")
+CLEANED=$(printf '%s' "$EXISTING" \
+  | sed -e "s|'$CAPTURE_KEY_PATH', ||" -e "s|, '$CAPTURE_KEY_PATH'||" -e "s|'$CAPTURE_KEY_PATH'||" \
+        -e "s|'$KEY_PATH', ||" -e "s|, '$KEY_PATH'||" -e "s|'$KEY_PATH'||")
 [[ "$CLEANED" == "[]" || "$CLEANED" == "@as []" ]] \
   && gsettings set $MEDIA_KEYS custom-keybindings "@as []" \
   || gsettings set $MEDIA_KEYS custom-keybindings "$CLEANED"

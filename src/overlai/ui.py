@@ -7,19 +7,33 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .capture import take_shot
 from .chat import fetch_catalog, stream_reply
 from .clipboard import copy_reply, read_text
 from .config import CONFIG_PATH, Config, load_config, resolve_api_key, save_config
 from .conversation import Conversation
+from .desktop import desktop_prefers_dark, watch_color_scheme
 from .models import ModelInfo
 from .prompt import build_messages, user_text
 from .shot import Shot
 from .stream import describe_error
+from .theme import (
+    LIGHT_MIN_GLASS,
+    MAX_GLASS,
+    MIN_GLASS,
+    SCHEMES,
+    TEXT_FONT_RANGE,
+    UI_FONT_RANGE,
+    build_css,
+    scheme_index,
+)
 
 SEPARATOR = "\n\n────────\n\n"
+# The order the Scheme rows appear in, mapping row index to stored value.
+SCHEME_ORDER = SCHEMES
 
 
 def _text(view: Gtk.TextView) -> str:
@@ -40,13 +54,27 @@ def _scrolled(child: Gtk.Widget, *, min_height: int = -1, expand: bool = False):
     return window
 
 
-def _field(label: str, child: Gtk.Widget) -> Gtk.Box:
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+def _field(label: str, child: Gtk.Widget, *, hint: str = "") -> Gtk.Box:
+    """A Panel: heading and text together on one near-solid surface.
+
+    The heading sits *inside* the Panel deliberately. Outside it lands on the
+    translucent frame, where whatever is behind the window shows through the
+    letters — which is the opposite of the contrast this UI is meant to have.
+    """
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    panel.add_css_class("overlai-panel")
+
+    heading_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     heading = Gtk.Label(label=label, xalign=0)
-    heading.add_css_class("dim-label")
-    box.append(heading)
-    box.append(child)
-    return box
+    heading.add_css_class("overlai-label")
+    heading_row.append(heading)
+    if hint:
+        hint_label = Gtk.Label(label=hint, xalign=0, hexpand=True)
+        hint_label.add_css_class("overlai-hint")
+        heading_row.append(hint_label)
+    panel.append(heading_row)
+    panel.append(child)
+    return panel
 
 
 class Overlay(Gtk.ApplicationWindow):
@@ -70,10 +98,11 @@ class Overlay(Gtk.ApplicationWindow):
         self._catalog: dict[str, ModelInfo] = {}
         self._capturing = False
 
-        self.set_default_size(800, 600)
+        self.add_css_class("overlai")
+        self.set_default_size(900, 560)
         self._build()
-        self._install_font_provider()
-        self.apply_font()
+        self._install_theme()
+        self.apply_appearance()
 
         self.connect("close-request", self._on_close_request)
         keys = Gtk.EventControllerKey()
@@ -92,13 +121,15 @@ class Overlay(Gtk.ApplicationWindow):
         gear.set_tooltip_text("Settings")
         gear.connect("clicked", lambda _button: SettingsDialog(self).present())
         header.pack_end(gear)
+        header.set_title_widget(Gtk.Label(label=""))
+        header.set_decoration_layout(":close")
         self.set_titlebar(header)
 
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        body.set_margin_top(10)
-        body.set_margin_bottom(10)
-        body.set_margin_start(10)
-        body.set_margin_end(10)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        body.set_margin_top(6)
+        body.set_margin_bottom(16)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
 
         self.shot_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.shot_strip.set_visible(False)
@@ -107,10 +138,11 @@ class Overlay(Gtk.ApplicationWindow):
         )
         self.shot_picture.set_size_request(160, 90)
         frame = Gtk.Frame()
+        frame.add_css_class("overlai-shot-frame")
         frame.set_child(self.shot_picture)
         self.shot_strip.append(frame)
         self.shot_label = Gtk.Label(xalign=0, valign=Gtk.Align.CENTER, hexpand=True)
-        self.shot_label.add_css_class("dim-label")
+        self.shot_label.add_css_class("overlai-hint")
         self.shot_strip.append(self.shot_label)
         discard = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER)
         discard.set_tooltip_text("Discard this screenshot")
@@ -119,31 +151,38 @@ class Overlay(Gtk.ApplicationWindow):
         body.append(self.shot_strip)
 
         self.context_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.context_view.add_css_class("overlai-text")
-        body.append(_field("Context", _scrolled(self.context_view, min_height=110)))
+        self.context_view.add_css_class("overlai-input")
+        context_panel = _field("Context", _scrolled(self.context_view, min_height=96))
+        context_panel.add_css_class("overlai-input")
+        body.append(context_panel)
 
         self.question_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.question_view.add_css_class("overlai-text")
+        self.question_view.add_css_class("overlai-input")
         question_keys = Gtk.EventControllerKey()
         question_keys.connect("key-pressed", self._on_question_key)
         self.question_view.add_controller(question_keys)
-        body.append(
-            _field(
-                "Question — Enter to send, Shift+Enter for a newline",
-                _scrolled(self.question_view, min_height=70),
-            )
+        question_panel = _field(
+            "Question",
+            _scrolled(self.question_view, min_height=64),
+            hint="Enter to send · Shift+Enter for a newline",
         )
+        question_panel.add_css_class("overlai-input")
+        body.append(question_panel)
 
         self.reply_view = Gtk.TextView(
             editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR
         )
-        self.reply_view.add_css_class("overlai-text")
+        self.reply_view.add_css_class("overlai-reply")
         self.reply_scroll = _scrolled(self.reply_view, expand=True)
-        body.append(_field("Reply", self.reply_scroll))
+        reply_panel = _field("Reply", self.reply_scroll)
+        reply_panel.add_css_class("overlai-reply")
+        body.append(reply_panel)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.add_css_class("overlai-panel")
+        footer.add_css_class("overlai-bar")
         self.status = Gtk.Label(xalign=0, hexpand=True, wrap=True, selectable=True)
-        self.status.add_css_class("dim-label")
+        self.status.add_css_class("overlai-status")
         footer.append(self.status)
         self.copy_button = Gtk.Button(label="Copy")
         self.copy_button.set_sensitive(False)
@@ -153,20 +192,46 @@ class Overlay(Gtk.ApplicationWindow):
 
         self.set_child(body)
 
-    def _install_font_provider(self) -> None:
+    def _install_theme(self) -> None:
         self._css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),
             self._css,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
+        self._prefers_dark = desktop_prefers_dark()
+        # Kept as an attribute because the Settings object must outlive this
+        # call for its signal to keep firing.
+        self._interface_settings = watch_color_scheme(self._on_desktop_scheme)
 
-    def apply_font(self) -> None:
-        css = f".overlai-text {{ font-size: {self.config.font_size}pt; }}"
-        if hasattr(self._css, "load_from_string"):
-            self._css.load_from_string(css)
-        else:  # pragma: no cover - older GTK
-            self._css.load_from_data(css.encode("utf-8"), -1)
+    def _on_desktop_scheme(self, prefers_dark: bool) -> None:
+        # A Daemon resident for days would otherwise stay light for a week
+        # after the desktop went dark.
+        self._prefers_dark = prefers_dark
+        self.apply_appearance()
+
+    def apply_appearance(self) -> None:
+        """Rebuild the stylesheet from the Appearance and the desktop."""
+        self._css.load_from_string(
+            build_css(self.config.appearance, desktop_prefers_dark=self._prefers_dark)
+        )
+        self._sync_adw_scheme()
+
+    def _sync_adw_scheme(self) -> None:
+        """Point libadwaita at the same Scheme the Overlay is using.
+
+        The settings window is Adw-styled and would otherwise follow the
+        desktop: forcing the Overlay dark on a light desktop would leave half
+        the application light, which reads as a bug rather than a preference.
+        """
+        if not Adw.is_initialized():
+            return
+        Adw.StyleManager.get_default().set_color_scheme(
+            {
+                "dark": Adw.ColorScheme.FORCE_DARK,
+                "light": Adw.ColorScheme.FORCE_LIGHT,
+            }.get(self.config.scheme, Adw.ColorScheme.DEFAULT)
+        )
 
     # --------------------------------------------------------------- lifecycle
 
@@ -243,6 +308,18 @@ class Overlay(Gtk.ApplicationWindow):
         read_text(self.get_clipboard(), apply)
 
     # ----------------------------------------------------------------- capture
+
+    def capture_and_show(self) -> None:
+        """The Capture hotkey: capture with the Overlay never shown first.
+
+        The staleness rule is applied here as it is on Show, so a Shot taken
+        hours later does not join a conversation about something else.
+        """
+        if self.conversation.is_stale(
+            now=time.monotonic(), idle_timeout=self.config.idle_timeout
+        ):
+            self.clear()
+        self.capture()
 
     def capture(self) -> None:
         """Hide the Overlay, run GNOME's picker, come back with the Shot."""
@@ -503,101 +580,224 @@ class Overlay(Gtk.ApplicationWindow):
         self.status.set_text("Copied to clipboard.")
 
 
-class SettingsDialog(Gtk.Window):
-    """The gear button's panel. Editing the one Preset."""
+class SettingsDialog(Adw.PreferencesWindow):
+    """The gear button's window, editing the one Preset.
+
+    An Adw.PreferencesWindow, so it follows GNOME's convention and applies
+    every change instantly (ADR-0009). Text fields that trigger work commit on
+    focus-out rather than per keystroke, so a half-typed URL does not refetch
+    the model list on every character.
+    """
 
     def __init__(self, overlay: Overlay):
-        super().__init__(title="OverlAI Settings", transient_for=overlay, modal=True)
+        super().__init__(transient_for=overlay, modal=True)
         self.overlay = overlay
-        config = overlay.config
+        self.set_title("OverlAI Settings")
+        self.set_default_size(560, 720)
         self._catalog: dict[str, ModelInfo] = dict(overlay.catalog)
-        self.set_default_size(520, -1)
+        self._committed: dict[Adw.EntryRow, str] = {}
+        self._apply_pending = 0
+        self._loading = True
 
-        grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        for margin in ("top", "bottom", "start", "end"):
-            getattr(grid, f"set_margin_{margin}")(14)
+        self.add(self._backend_page())
+        self.add(self._appearance_page())
+        self._loading = False
+        self.refresh_models()
 
-        self.model_drop = Gtk.DropDown.new_from_strings([config.model])
-        self.quant_drop = Gtk.DropDown.new_from_strings([config.quant or "—"])
-        self.model_drop.connect("notify::selected", self._on_model_selected)
-        self.quant_drop.connect(
-            "notify::selected", lambda *_: self._describe_selection()
+    # ------------------------------------------------------------------ pages
+
+    def _backend_page(self) -> Adw.PreferencesPage:
+        config = self.overlay.config
+        page = Adw.PreferencesPage(title="Model", icon_name="network-server-symbolic")
+
+        group = Adw.PreferencesGroup(title="Model")
+        self.model_row = Adw.ComboRow(
+            title="Model", model=Gtk.StringList.new([config.model])
         )
-        refresh = Gtk.Button(icon_name="view-refresh-symbolic")
+        self.model_row.connect("notify::selected", self._on_model_selected)
+        group.add(self.model_row)
+
+        self.quant_row = Adw.ComboRow(
+            title="Quantization", model=Gtk.StringList.new([config.quant or "—"])
+        )
+        self.quant_row.connect("notify::selected", self._on_setting_changed)
+        group.add(self.quant_row)
+
+        self.capability_row = Adw.ActionRow(title="Capability", subtitle="…")
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER)
         refresh.set_tooltip_text("Re-fetch the model list from the server")
         refresh.connect("clicked", lambda _button: self.refresh_models())
+        self.capability_row.add_suffix(refresh)
+        group.add(self.capability_row)
+        page.add(group)
 
-        picker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.model_drop.set_hexpand(True)
-        picker.append(self.model_drop)
-        picker.append(self.quant_drop)
-        picker.append(refresh)
-        picker_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        picker_box.append(picker)
-        self.capability = Gtk.Label(xalign=0, wrap=True)
-        self.capability.add_css_class("dim-label")
-        picker_box.append(self.capability)
-        grid.append(_field("Model and quantization", picker_box))
-
-        self.base_url = Gtk.Entry(text=config.base_url)
-        grid.append(_field("Base URL", self.base_url))
-
-        self.api_key = Gtk.Entry(
-            text=config.api_key,
-            visibility=False,
-            placeholder_text="empty: falls back to $LM_STUDIO_API_KEY",
+        server = Adw.PreferencesGroup(
+            title="Server",
+            description="Committed when you leave the field or press Enter.",
         )
-        grid.append(_field("API token", self.api_key))
+        self.base_url_row = Adw.EntryRow(title="Base URL", text=config.base_url)
+        self._commit_on_focus_out(self.base_url_row, self._on_server_changed)
+        server.add(self.base_url_row)
 
+        self.api_key_row = Adw.PasswordEntryRow(title="API token", text=config.api_key)
+        self._commit_on_focus_out(self.api_key_row, self._on_server_changed)
+        server.add(self.api_key_row)
+        page.add(server)
+
+        request = Adw.PreferencesGroup(title="Request")
+        # An EntryRow would swallow Enter as "commit", so a multi-line system
+        # prompt could never be written or repaired again.
         self.system_prompt = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
         _set_text(self.system_prompt, config.system_prompt)
-        grid.append(
-            _field("System prompt", _scrolled(self.system_prompt, min_height=70))
+        prompt_focus = Gtk.EventControllerFocus()
+        prompt_focus.connect("leave", lambda _c: self._on_setting_changed())
+        self.system_prompt.add_controller(prompt_focus)
+        prompt_row = Adw.ExpanderRow(title="System prompt")
+        prompt_body = Adw.ActionRow(activatable=False)
+        prompt_body.set_child(_scrolled(self.system_prompt, min_height=90))
+        prompt_row.add_row(prompt_body)
+        request.add(prompt_row)
+
+        self.temperature_row = Adw.SpinRow.new_with_range(0.0, 2.0, 0.05)
+        self.temperature_row.set_title("Temperature")
+        self.temperature_row.set_value(config.temperature)
+        self.temperature_row.connect("notify::value", self._on_setting_changed)
+        request.add(self.temperature_row)
+
+        self.max_tokens_row = Adw.SpinRow.new_with_range(64, 32768, 64)
+        self.max_tokens_row.set_title("Max tokens")
+        self.max_tokens_row.set_value(config.max_tokens)
+        self.max_tokens_row.connect("notify::value", self._on_setting_changed)
+        request.add(self.max_tokens_row)
+
+        self.thinking_row = Adw.SwitchRow(
+            title="Let the model think first",
+            subtitle="Slower, and the reasoning is never shown or copied",
+            active=config.thinking,
+        )
+        self.thinking_row.connect("notify::active", self._on_setting_changed)
+        request.add(self.thinking_row)
+        page.add(request)
+        return page
+
+    def _appearance_page(self) -> Adw.PreferencesPage:
+        config = self.overlay.config
+        page = Adw.PreferencesPage(
+            title="Appearance", icon_name="applications-graphics-symbolic"
         )
 
-        self.temperature = Gtk.SpinButton.new_with_range(0.0, 2.0, 0.05)
-        self.temperature.set_value(config.temperature)
-        self.max_tokens = Gtk.SpinButton.new_with_range(64, 32768, 64)
-        self.max_tokens.set_value(config.max_tokens)
-        sampling = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        sampling.append(_field("Temperature", self.temperature))
-        sampling.append(_field("Max tokens", self.max_tokens))
-        grid.append(sampling)
-
-        self.thinking = Gtk.Switch(active=config.thinking, halign=Gtk.Align.START)
-        grid.append(
-            _field("Let the model think before answering (slower)", self.thinking)
+        group = Adw.PreferencesGroup(title="Appearance")
+        self.scheme_row = Adw.ComboRow(
+            title="Colour scheme",
+            model=Gtk.StringList.new(["Follow the system", "Dark", "Light"]),
         )
+        self.scheme_row.set_selected(scheme_index(config.scheme))
+        self.scheme_row.connect("notify::selected", self._on_setting_changed)
+        group.add(self.scheme_row)
 
-        self.font_size = Gtk.Scale.new_with_range(
-            Gtk.Orientation.HORIZONTAL, 8, 24, 1
+        self.glass_row = Adw.SpinRow.new_with_range(MIN_GLASS, MAX_GLASS, 0.05)
+        self.glass_row.set_title("Glass")
+        self.glass_row.set_subtitle(
+            "1.00 is an ordinary opaque window. Light clamps at "
+            f"{LIGHT_MIN_GLASS:.2f}."
         )
-        self.font_size.set_value(config.font_size)
-        self.font_size.set_draw_value(True)
-        grid.append(_field("Font size", self.font_size))
+        self.glass_row.set_value(config.glass)
+        self.glass_row.connect("notify::value", self._on_setting_changed)
+        group.add(self.glass_row)
+        page.add(group)
 
-        self.status = Gtk.Label(xalign=0, wrap=True)
-        self.status.add_css_class("dim-label")
-        grid.append(self.status)
+        sizes = Adw.PreferencesGroup(title="Text size")
+        self.ui_font_row = Adw.SpinRow.new_with_range(*UI_FONT_RANGE, 1)
+        self.ui_font_row.set_title("Interface")
+        self.ui_font_row.set_subtitle("Labels, buttons and headings")
+        self.ui_font_row.set_value(config.ui_font_size)
+        self.ui_font_row.connect("notify::value", self._on_setting_changed)
+        sizes.add(self.ui_font_row)
 
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        buttons.set_halign(Gtk.Align.END)
-        cancel = Gtk.Button(label="Cancel")
-        cancel.connect("clicked", lambda _button: self.close())
-        save = Gtk.Button(label="Save")
-        save.add_css_class("suggested-action")
-        save.connect("clicked", lambda _button: self.save())
-        buttons.append(cancel)
-        buttons.append(save)
-        grid.append(buttons)
+        self.text_font_row = Adw.SpinRow.new_with_range(*TEXT_FONT_RANGE, 1)
+        self.text_font_row.set_title("Text")
+        self.text_font_row.set_subtitle("Context, Question and Reply")
+        self.text_font_row.set_value(config.text_font_size)
+        self.text_font_row.connect("notify::value", self._on_setting_changed)
+        sizes.add(self.text_font_row)
+        page.add(sizes)
+        return page
 
-        self.set_child(grid)
+    def _commit_on_focus_out(self, row: Adw.EntryRow, handler) -> None:
+        """Commit an entry on focus-out or Enter, and only if it changed.
+
+        Focus-out fires for tabbing to the next row and again while the window
+        is being torn down, so committing unconditionally would refetch models
+        nobody asked for and land the result on a destroyed window.
+        """
+        self._committed[row] = row.get_text()
+
+        def commit(*_args) -> None:
+            text = row.get_text()
+            if text == self._committed.get(row):
+                return
+            self._committed[row] = text
+            handler(row, None)
+
+        row.connect("apply", commit)
+        row.connect("entry-activated", commit)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda _controller: commit())
+        row.add_controller(focus)
+
+    # --------------------------------------------------------------- applying
+
+    def _on_setting_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        # Holding a spin button auto-repeats; without this each step would
+        # rewrite config.toml and reload the stylesheet for the whole display.
+        if self._apply_pending:
+            GLib.source_remove(self._apply_pending)
+        self._apply_pending = GLib.timeout_add(200, self._apply_now)
+
+    def _apply_now(self) -> bool:
+        self._apply_pending = 0
+        self.apply()
+        return False
+
+    def _on_server_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self.apply()
         self.refresh_models()
+
+    def apply(self) -> None:
+        """Write the Preset and restyle the Overlay. There is no Save button."""
+        self.overlay.config = self._collect(self.overlay.config)
+        save_config(self.overlay.config, self.overlay.config_path)
+        self.overlay.apply_appearance()
+        # The saved server or model may differ from what the vision guard
+        # knows, and a catalog that failed at startup has no other way back.
+        self.overlay.refresh_catalog()
+
+    def _collect(self, base: Config) -> Config:
+        return Config(
+            base_url=self.base_url_row.get_text().strip(),
+            api_key=self.api_key_row.get_text().strip(),
+            model=self._selected_model(),
+            quant=self._selected_quant(),
+            temperature=self.temperature_row.get_value(),
+            max_tokens=int(self.max_tokens_row.get_value()),
+            timeout=base.timeout,
+            thinking=self.thinking_row.get_active(),
+            idle_timeout=base.idle_timeout,
+            system_prompt=_text(self.system_prompt),
+            scheme=SCHEME_ORDER[self.scheme_row.get_selected()],
+            glass=self.glass_row.get_value(),
+            ui_font_size=int(self.ui_font_row.get_value()),
+            text_font_size=int(self.text_font_row.get_value()),
+        )
 
     # ------------------------------------------------------------------ models
 
     def refresh_models(self) -> None:
-        self.status.set_text("Fetching models…")
+        self.capability_row.set_subtitle("Fetching models…")
         config = self._collect(self.overlay.config)
         api_key = resolve_api_key(config)
 
@@ -605,55 +805,79 @@ class SettingsDialog(Gtk.Window):
             try:
                 catalog = fetch_catalog(config, api_key=api_key)
             except Exception as error:
-                GLib.idle_add(self.status.set_text, describe_error(error))
+                GLib.idle_add(self.capability_row.set_subtitle, describe_error(error))
             else:
                 GLib.idle_add(self._populate, catalog)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _populate(self, catalog: dict[str, ModelInfo]) -> bool:
-        # Deliberately not pushed to the Overlay: this fetch used the
-        # dialog's unsaved fields, so the catalog may describe a different
-        # server than the one the Overlay talks to. save() refreshes it.
+        # Deliberately not pushed to the Overlay: this fetch used the window's
+        # own fields, which may name a different server. apply() refreshes it.
         self._catalog = catalog
-        current = self.overlai_model()
         names = list(catalog)
         if not names:
-            self.status.set_text(
-                "The server has no usable chat models loaded "
-                "(embedding models cannot answer). Keeping the current one."
+            self.capability_row.set_subtitle(
+                "No usable chat models loaded; keeping the current one."
             )
             return False
-        self.model_drop.set_model(Gtk.StringList.new(names))
-        if current in names:
-            self.model_drop.set_selected(names.index(current))
-            self.status.set_text(f"{len(names)} models available.")
-        elif names:
-            self.model_drop.set_selected(0)
-            self.status.set_text(
-                f"'{current}' is no longer on the server; showing {names[0]}."
-            )
+
+        current = self._selected_model()
+        self._loading = True
+        self.model_row.set_model(Gtk.StringList.new(names))
+        self.model_row.set_selected(names.index(current) if current in names else 0)
         self._sync_quants()
-        self._describe_selection()
+        self._loading = False
+        if current in names:
+            self._describe_selection()
+        else:
+            # Substituting the model silently would persist the replacement on
+            # the next unrelated edit, with nothing said anywhere.
+            self.capability_row.set_subtitle(
+                f"'{current}' is no longer on the server — showing {names[0]}."
+            )
         return False
 
-    def overlai_model(self) -> str:
-        model = self.model_drop.get_selected_item()
-        return model.get_string() if model else self.overlay.config.model
+    def _selected_model(self) -> str:
+        item = self.model_row.get_selected_item()
+        return item.get_string() if item else self.overlay.config.model
+
+    def _selected_quant(self) -> str:
+        if not self.quant_row.get_sensitive():
+            return ""
+        item = self.quant_row.get_selected_item()
+        value = item.get_string() if item else ""
+        return "" if value == "—" else value
 
     def _on_model_selected(self, *_args) -> None:
+        was_loading = self._loading
+        self._loading = True
         self._sync_quants()
+        self._loading = was_loading
         self._describe_selection()
+        self._on_setting_changed()
+
+    def _sync_quants(self) -> None:
+        # An unknown model means we never got a list for it; keep the saved
+        # quant rather than silently saving a bare base-model id.
+        info = self._catalog.get(self._selected_model())
+        quants = info.quants if info else None
+        if quants is None:
+            quants = [self.overlay.config.quant] if self.overlay.config.quant else []
+        self.quant_row.set_model(Gtk.StringList.new(quants or ["—"]))
+        self.quant_row.set_sensitive(bool(quants))
+        if self.overlay.config.quant in quants:
+            self.quant_row.set_selected(quants.index(self.overlay.config.quant))
 
     def _describe_selection(self) -> None:
         """Say whether this Model reads images and whether it is resident.
 
         Residency is the difference between an answer starting immediately and
-        one waiting ~20s for the server to load the weights.
+        one waiting for the server to load the weights.
         """
-        info = self._catalog.get(self.overlai_model())
+        info = self._catalog.get(self._selected_model())
         if info is None:
-            self.capability.set_text("")
+            self.capability_row.set_subtitle("Unknown to the server")
             return
         if info.vision is None:
             vision = "image support unknown"
@@ -662,51 +886,6 @@ class SettingsDialog(Gtk.Window):
         loaded = (
             "loaded"
             if info.is_loaded(self._selected_quant())
-            else "not loaded — first request will wait for the server to load it"
+            else "not loaded — the first request waits for the server"
         )
-        self.capability.set_text(f"{vision} · {loaded}")
-
-    def _sync_quants(self) -> None:
-        # An unknown model means we never got a list for it; keep the saved
-        # quant rather than silently saving a bare base-model id.
-        info = self._catalog.get(self.overlai_model())
-        quants = info.quants if info else None
-        if quants is None:
-            quants = [self.overlay.config.quant] if self.overlay.config.quant else []
-        self.quant_drop.set_model(Gtk.StringList.new(quants or ["—"]))
-        self.quant_drop.set_sensitive(bool(quants))
-        if self.overlay.config.quant in quants:
-            self.quant_drop.set_selected(quants.index(self.overlay.config.quant))
-
-    def _selected_quant(self) -> str:
-        if not self.quant_drop.get_sensitive():
-            return ""
-        item = self.quant_drop.get_selected_item()
-        value = item.get_string() if item else ""
-        return "" if value == "—" else value
-
-    # ------------------------------------------------------------------ saving
-
-    def _collect(self, base: Config) -> Config:
-        return Config(
-            base_url=self.base_url.get_text().strip(),
-            api_key=self.api_key.get_text().strip(),
-            model=self.overlai_model(),
-            quant=self._selected_quant(),
-            temperature=self.temperature.get_value(),
-            max_tokens=int(self.max_tokens.get_value()),
-            timeout=base.timeout,
-            thinking=self.thinking.get_active(),
-            font_size=int(self.font_size.get_value()),
-            idle_timeout=base.idle_timeout,
-            system_prompt=_text(self.system_prompt),
-        )
-
-    def save(self) -> None:
-        self.overlay.config = self._collect(self.overlay.config)
-        save_config(self.overlay.config, self.overlay.config_path)
-        self.overlay.apply_font()
-        # The backend or model may have changed, so the vision guard's
-        # knowledge is now stale.
-        self.overlay.refresh_catalog()
-        self.close()
+        self.capability_row.set_subtitle(f"{vision} · {loaded}")

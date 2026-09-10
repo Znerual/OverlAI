@@ -7,7 +7,8 @@ from contextlib import suppress
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from . import ipc
 from .config import CONFIG_PATH
@@ -29,6 +30,9 @@ class OverlaiDaemon(Gtk.Application):
     def do_activate(self) -> None:
         if self.overlay is not None:
             return
+        # Without this libadwaita's stylesheet is never installed, and the
+        # settings window loses the boxed-list styling it exists for.
+        Adw.init()
         # Built once and kept hidden, so a Hotkey press costs nothing but a
         # window map. The Daemon outlives every Show/Close cycle.
         self.overlay = Overlay(self, self.config_path)
@@ -115,6 +119,8 @@ class OverlaiDaemon(Gtk.Application):
             overlay.show_overlay()
         elif command == "hide":
             overlay.set_visible(False)
+        elif command == "capture":
+            overlay.capture_and_show()
         else:
             return f"unknown command: {command}"
         return "ok"

@@ -24,6 +24,7 @@ puts it back. The app grid remains reachable by pressing Super and typing.
 | Key | Action |
 | --- | --- |
 | `Super+A` | Show the overlay, or hide it if visible. Your conversation survives. |
+| `Super+Shift+A` | Screenshot straight into the overlay: the picker opens first, the window appears after with the shot attached. Cancel it and nothing appears at all. |
 | `Enter` | Send the question |
 | `Shift+Enter` | Newline inside the question |
 | `Ctrl+Shift+S` | Take a screenshot as Context (same as the camera button) |
@@ -59,6 +60,23 @@ Only vision models can read a screenshot. The settings picker says which is
 which and whether the model is currently loaded, and sending an image to a
 text-only model is refused before the request goes out rather than answered
 from the text alone.
+
+## Appearance
+
+The overlay is translucent: a see-through frame with near-solid panels behind
+the text. There is no blur — GNOME 46 gives ordinary applications no
+backdrop-blur API — so the glass is spent on the frame and the gaps while every
+piece of text sits on a surface it can be read against
+([ADR-0008](docs/adr/0008-glass-without-blur.md)).
+
+The gear icon controls it: **colour scheme** (follow the system, dark, or
+light), **glass** from 0.5 to 1.0 where 1.0 is an ordinary opaque window, and
+two text sizes — interface and text. A light scheme clamps the glass at 0.75,
+because light glass over a white page has no edges. Switching your desktop
+between light and dark re-themes a running overlay immediately.
+
+The two text sizes are seeded from your GNOME font settings on first run, so the
+sliders are an override rather than a correction.
 
 ## Settings
 

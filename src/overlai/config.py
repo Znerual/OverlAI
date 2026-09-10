@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from .prompt import DEFAULT_SYSTEM_PROMPT
+from .theme import Appearance
 
 API_KEY_ENV = "LM_STUDIO_API_KEY"
 
@@ -63,12 +64,25 @@ class Config:
     max_tokens: int = 2048
     timeout: float = 120.0
     thinking: bool = False
-    font_size: int = 11
     idle_timeout: float = 1800.0
+    # Appearance: how the Overlay looks, changing nothing about what is sent.
+    scheme: str = "system"
+    glass: float = 0.80
+    ui_font_size: int = 11
+    text_font_size: int = 13
     system_prompt: str = field(default=DEFAULT_SYSTEM_PROMPT)
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
+
+    @property
+    def appearance(self) -> Appearance:
+        return Appearance(
+            scheme=self.scheme,
+            glass=self.glass,
+            ui_font_size=self.ui_font_size,
+            text_font_size=self.text_font_size,
+        )
 
     @property
     def model_id(self) -> str:
@@ -90,7 +104,13 @@ def load_config(path: str = CONFIG_PATH) -> Config:
         return Config()
 
     known = {f.name for f in fields(Config)}
-    return Config(**{k: v for k, v in data.items() if k in known})
+    values = {k: v for k, v in data.items() if k in known}
+    # font_size drove every font before the two sliders existed. It becomes
+    # the text size, which is the one people reached for the slider to change.
+    legacy = data.get("font_size")
+    if legacy is not None and "text_font_size" not in values:
+        values["text_font_size"] = legacy
+    return Config(**values)
 
 
 def save_config(config: Config, path: str = CONFIG_PATH) -> None:
