@@ -104,7 +104,8 @@ Two things worth knowing before you turn it on:
 - **Your microphone is open from login**, and the last thirty seconds of
   everything said near the machine is always in memory. That is what lets a
   transcript reach backwards. Nothing is transcribed or written until you ask.
-  A tray icon or a notification shows whenever a Listen is running.
+  A tray icon or a notification shows whenever a Listen is running — state
+  only, with no menu: a tray menu would need GTK3, and this is a GTK4 process.
 - OverlAI needs AudioAgent to be **running on the same machine** — it can only
   hear what that machine hears. Without it, the microphone button is hidden and
   nothing else changes.

@@ -119,11 +119,14 @@ class Transcript:
                 return turn.centroid_id
         return None
 
-    def renamed(self, speaker: str, name: str) -> "Transcript":
-        """A copy with every Turn of one Speaker renamed.
+    def renamed(self, centroid_id: str, name: str) -> "Transcript":
+        """A copy with every Turn of one voice print renamed.
 
-        AudioAgent owns the rename; this only keeps the Overlay honest about
-        what it just did without asking for the Transcript again.
+        Matched on the voice print, never on the label shown. AudioAgent
+        renames one voice print and nothing else, so relabelling by name would
+        claim turns the server left alone - and since a Transcript is what the
+        Question is asked about, it would tell the Model that a second
+        person's words were spoken by the first.
         """
         turns = tuple(
             Turn(
@@ -134,7 +137,7 @@ class Transcript:
                 centroid_id=turn.centroid_id,
                 entry_id=turn.entry_id,
             )
-            if turn.speaker == speaker
+            if turn.centroid_id == centroid_id
             else turn
             for turn in self.turns
         )

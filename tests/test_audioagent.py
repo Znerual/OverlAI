@@ -182,3 +182,29 @@ def test_a_refused_rename_raises():
             name="Alice",
             transport=transport(handler),
         )
+
+
+def test_a_refused_listen_reports_the_servers_reason_not_a_dead_server():
+    """raise_for_status raises an httpx.HTTPError subclass.
+
+    Catching that as "not reachable" told the user AudioAgent was down when it
+    had answered, with a reason, and refused.
+    """
+    handler = replying(
+        {"status": "error", "message": "A Listen is already open (abc)"},
+        status_code=409,
+    )
+
+    with pytest.raises(AudioAgentError) as raised:
+        listen_start(BASE, transport=transport(handler))
+
+    assert not isinstance(raised.value, AudioAgentDown)
+    assert "already open" in str(raised.value)
+
+
+def test_a_server_error_with_no_readable_body_still_says_what_happened():
+    def broken(request):
+        return httpx.Response(500, text="<html>nope</html>")
+
+    with pytest.raises(AudioAgentError, match="500"):
+        listen_start(BASE, transport=transport(broken))

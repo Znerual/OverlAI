@@ -132,7 +132,10 @@ install_audioagent() {
   fi
   if [[ -z "$reason" ]]; then
     local free
-    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
+    # || true: under errexit a driver mismatch (exit 9) or a SIGPIPE from
+    # head would abort the whole installer here, and the "could not read" skip
+    # below could never run.
+    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ' || true)
     if [[ -z "$free" ]]; then
       reason="could not read free GPU memory"
     elif (( free < AUDIOAGENT_MIN_VRAM_MIB )); then
@@ -166,12 +169,22 @@ install_audioagent() {
   (cd "$AUDIOAGENT_DIR" && uv sync --quiet)
 
   say "Installing the AudioAgent systemd user service"
-  REPO="$AUDIOAGENT_DIR" UV="$(command -v uv)" python3 -c '
+  # Templated to a temporary file first: `> "$UNIT_DIR/..."` truncates the
+  # target before python3 runs, so a ref without audioagent.service.in would
+  # otherwise leave an empty unit sitting there to be enabled.
+  local unit
+  unit=$(mktemp)
+  if ! REPO="$AUDIOAGENT_DIR" UV="$(command -v uv)" python3 -c '
 import os, sys
 text = open(sys.argv[1]).read()
 text = text.replace("@REPO@", os.environ["REPO"]).replace("@UV@", os.environ["UV"])
 sys.stdout.write(text)
-' "$AUDIOAGENT_DIR/audioagent.service.in" > "$UNIT_DIR/audioagent.service"
+' "$AUDIOAGENT_DIR/audioagent.service.in" > "$unit"; then
+    rm -f "$unit"
+    say "Skipping AudioAgent: $AUDIOAGENT_REF has no audioagent.service.in"
+    return 0
+  fi
+  mv "$unit" "$UNIT_DIR/audioagent.service"
   systemctl --user daemon-reload
   systemctl --user enable --now audioagent.service
 
@@ -191,7 +204,14 @@ elif [[ -t 0 ]]; then
   echo "    It holds your microphone from login and keeps the last 30s of audio"
   echo "    in memory, which is what lets a transcript reach back in time."
   read -r -p "    Install it? [y/N] " answer
-  [[ "$answer" =~ ^[Yy] ]] && install_audioagent || say "Skipping AudioAgent"
+  # An if, not `cond && install_audioagent || ...`: a function called from an
+  # && / || list runs with errexit suppressed, so a failing git clone or
+  # uv sync would carry on and enable a half-written unit.
+  if [[ "$answer" =~ ^[Yy] ]]; then
+    install_audioagent
+  else
+    say "Skipping AudioAgent"
+  fi
 else
   say "Skipping AudioAgent (not a terminal; set OVERLAI_WITH_AUDIO=yes to install)"
 fi

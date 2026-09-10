@@ -10,6 +10,11 @@ Two backends, because neither is guaranteed:
   * **Tray** - a StatusNotifierItem, which needs both a watcher on the session
     bus (GNOME Shell claims one when an AppIndicator extension is enabled) and
     the AyatanaAppIndicator3 typelib. A stock GNOME has neither.
+
+    State only, with no menu. AppIndicator3's ``set_menu`` takes a GTK3
+    ``Gtk.Menu``, and GTK3 and GTK4 cannot both be loaded into one process, so
+    a menu here is not available at any price short of a Shell extension of
+    our own. The hotkeys and the window are the interaction.
   * **Notifications** - always available, and interrupting, so only the states
     worth interrupting for get one.
 
@@ -74,7 +79,7 @@ class Indicator:
         self._state = state
         if self.backend is None:
             return
-        self.backend.set_label(STATES[state])
+        self.backend.show(state, STATES[state])
 
     def close(self) -> None:
         if self.backend is not None:
@@ -86,17 +91,21 @@ class TrayBackend:
 
     kind = "tray"
 
-    def __init__(self, indicator, menu):
+    def __init__(self, indicator):
         self._indicator = indicator
-        self._menu = menu  # kept alive: the C side does not own it
 
-    def set_label(self, label: str) -> None:
-        state = next(key for key, text in STATES.items() if text == label)
+    def show(self, state: str, label: str) -> None:
         self._indicator.set_icon_full(ICONS[state], label)
         self._indicator.set_title(label)
 
     def close(self) -> None:
-        pass
+        self._indicator.set_status(self._passive)
+
+    @property
+    def _passive(self):
+        from gi.repository import AyatanaAppIndicator3 as AppIndicator
+
+        return AppIndicator.IndicatorStatus.PASSIVE
 
 
 class NotifyBackend:
@@ -108,8 +117,8 @@ class NotifyBackend:
         self._notify = notify
         self._current = None
 
-    def set_label(self, label: str) -> None:
-        if label not in NOTIFICATION_STATES.values():
+    def show(self, state: str, label: str) -> None:
+        if state not in NOTIFICATION_STATES:
             self._withdraw()
             return
         notification = self._notify.Notification.new("OverlAI", label, None)
@@ -133,26 +142,17 @@ class NotifyBackend:
         self._withdraw()
 
 
-def _tray_backend(on_toggle, on_listen, on_quit):
+def _tray_backend():
     import gi
 
     gi.require_version("AyatanaAppIndicator3", "0.1")
-    gi.require_version("Gtk", "4.0")
     from gi.repository import AyatanaAppIndicator3 as AppIndicator
-    from gi.repository import Gio, Gtk
-
-    menu = Gio.Menu()
-    menu.append("Show OverlAI", "indicator.toggle")
-    menu.append("Listen", "indicator.listen")
-    menu.append("Quit", "indicator.quit")
 
     indicator = AppIndicator.Indicator.new(
         APP_ID, ICONS["idle"], AppIndicator.IndicatorCategory.APPLICATION_STATUS
     )
     indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
-    popover = Gtk.PopoverMenu.new_from_model(menu)
-    indicator.set_menu(popover)
-    return TrayBackend(indicator, (menu, popover, on_toggle, on_listen, on_quit))
+    return TrayBackend(indicator)
 
 
 def _notify_backend():
@@ -166,16 +166,13 @@ def _notify_backend():
     return NotifyBackend(Notify)
 
 
-def build_indicator(on_toggle=None, on_listen=None, on_quit=None) -> Indicator:
+def build_indicator() -> Indicator:
     """The best indicator this desktop can actually show.
 
     Never raises: a missing typelib or an absent watcher costs the tray icon,
     not the feature.
     """
-    for build in (
-        lambda: _tray_backend(on_toggle, on_listen, on_quit),
-        _notify_backend,
-    ):
+    for build in (_tray_backend, _notify_backend):
         try:
             backend = build()
         except Exception as error:

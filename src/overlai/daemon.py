@@ -63,6 +63,9 @@ class OverlaiDaemon(Gtk.Application):
         # Withdraw the indicator: a lingering "listening" toast or tray icon
         # would outlive the process that meant it.
         if self.overlay is not None:
+            # Order matters: end the Listen while the indicator is still up,
+            # so there is never a moment of recording with nothing on screen.
+            self.overlay.abandon_listen()
             self.overlay.close_indicator()
         # Leave no socket behind to be mistaken for a live daemon.
         if self._service is not None:

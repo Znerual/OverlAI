@@ -2,6 +2,7 @@
 
 import threading
 import time
+from contextlib import suppress
 
 import gi
 
@@ -111,6 +112,7 @@ class Overlay(Gtk.ApplicationWindow):
         self._listen_id: str | None = None
         self._listening = False
         self._transcribing = False
+        self._starting = False
         self._indicator = None
 
         self.add_css_class("overlai")
@@ -440,6 +442,10 @@ class Overlay(Gtk.ApplicationWindow):
         if self._streaming:
             self.status.set_text("Wait for the reply to finish first.")
             return
+        if self._capturing:
+            # The picker owns the screen; presenting the window over it would
+            # fight the Capture, and its own callback presents it again.
+            return
         if not self.config.listen_enabled:
             self.status.set_text("Listening is switched off in settings.")
             return
@@ -447,6 +453,7 @@ class Overlay(Gtk.ApplicationWindow):
         endpoint = self.config.audio_endpoint
         preroll = self.config.preroll_seconds
         self._listening = True
+        self._starting = True
         self._set_mic_state()
         self.status.set_text("Starting to listen…")
 
@@ -455,13 +462,27 @@ class Overlay(Gtk.ApplicationWindow):
                 listening = listen_start(endpoint, preroll_seconds=preroll)
             except AudioAgentError as error:
                 GLib.idle_add(self._listen_failed, str(error))
+            except Exception as error:
+                # Anything unhandled here would kill the thread with no
+                # idle_add, leaving the button insensitive for the Daemon's
+                # whole life. capture() guards the same way.
+                GLib.idle_add(self._listen_failed, f"Could not listen: {error}")
             else:
                 GLib.idle_add(self._listen_began, listening)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _listen_began(self, listening) -> bool:
+        self._starting = False
         self._listen_id = listening.listen_id
+        if not self._listening:
+            # Stopped while the start was still in flight. Without this the
+            # Listen is orphaned: AudioAgent records on to its own length cap,
+            # and the next press opens a second one or is refused for no
+            # visible reason.
+            self._listening = True
+            self._stop_listening()
+            return False
         if listening.source == "session":
             self.status.set_text("Listening — a recording was already running.")
         elif listening.short_preroll:
@@ -479,8 +500,13 @@ class Overlay(Gtk.ApplicationWindow):
     def _stop_listening(self) -> None:
         listen_id = self._listen_id
         if listen_id is None:
-            # start failed, or never answered; the button must still recover.
+            # Either the start failed, or it has not answered yet. Mark the
+            # intent and let _listen_began stop the Listen it is about to
+            # learn the id of.
             self._listening = False
+            self.status.set_text(
+                "Stopping…" if self._starting else "Not listening."
+            )
             self._set_mic_state()
             return
 
@@ -497,6 +523,10 @@ class Overlay(Gtk.ApplicationWindow):
                 transcript = listen_stop(endpoint, listen_id=listen_id)
             except AudioAgentError as error:
                 GLib.idle_add(self._listen_failed, str(error))
+            except Exception as error:
+                GLib.idle_add(
+                    self._listen_failed, f"Could not read the transcript: {error}"
+                )
             else:
                 GLib.idle_add(self._listen_done, transcript)
 
@@ -516,6 +546,7 @@ class Overlay(Gtk.ApplicationWindow):
     def _listen_failed(self, message: str) -> bool:
         self._listening = False
         self._transcribing = False
+        self._starting = False
         self._listen_id = None
         self._set_mic_state()
         self.status.set_text(message)
@@ -532,12 +563,27 @@ class Overlay(Gtk.ApplicationWindow):
         the Overlay is meant to do no I/O.
         """
         if self._indicator is None:
-            self._indicator = build_indicator(
-                on_toggle=self.toggle,
-                on_listen=self.listen_toggle,
-                on_quit=self.get_application().quit,
-            )
+            self._indicator = build_indicator()
         return self._indicator
+
+    def abandon_listen(self) -> None:
+        """End any open Listen, for a Daemon that is shutting down.
+
+        Withdrawing the indicator without this leaves AudioAgent recording the
+        room with nothing at all on screen to say so - the exact invisibility
+        the indicator exists to prevent, made worse by removing the only sign.
+        Synchronous on purpose: the process is about to exit, so a worker
+        thread would not outlive it.
+        """
+        listen_id = self._listen_id
+        self._listen_id = None
+        self._listening = False
+        if listen_id is None:
+            return
+        # Nothing useful is left to do about a failure during shutdown, and
+        # the length cap stops the Listen on AudioAgent's side regardless.
+        with suppress(Exception):
+            listen_stop(self.config.audio_endpoint, listen_id=listen_id, timeout=5.0)
 
     def close_indicator(self) -> None:
         """Withdraw the indicator, if one was ever built.
@@ -633,8 +679,10 @@ class Overlay(Gtk.ApplicationWindow):
             speaker.add_css_class("flat")
             speaker.set_valign(Gtk.Align.START)
             speaker.set_tooltip_text(f"Name this voice ({turn.label})")
+            # The Turn itself, not its label: the label is what identifies a
+            # voice print least well, and naming the wrong one is permanent.
             speaker.connect(
-                "clicked", lambda _b, name=turn.speaker: self._ask_speaker_name(name)
+                "clicked", lambda _b, t=turn: self._ask_speaker_name(t)
             )
         else:
             speaker = Gtk.Label(label=turn.label, xalign=0, valign=Gtk.Align.START)
@@ -646,13 +694,13 @@ class Overlay(Gtk.ApplicationWindow):
         row.append(said)
         return row
 
-    def _ask_speaker_name(self, speaker: str) -> None:
+    def _ask_speaker_name(self, turn) -> None:
         transcript = self.transcript
         if transcript is None:
             return
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading=f"Name {speaker}",
+            heading=f"Name {turn.label}",
             body=(
                 "This names the voice itself, in AudioAgent, so every later "
                 "recording recognises it. It also renames this transcript's "
@@ -672,26 +720,25 @@ class Overlay(Gtk.ApplicationWindow):
                 return
             name = entry.get_text().strip()
             if name:
-                self._rename_speaker(speaker, name)
+                self._rename_speaker(turn, name)
 
         dialog.connect("response", answered)
         dialog.present()
 
-    def _rename_speaker(self, speaker: str, name: str) -> None:
+    def _rename_speaker(self, turn, name: str) -> None:
         transcript = self.transcript
         if transcript is None or transcript.session_id is None:
             self.status.set_text("This transcript has no recording to rename in.")
             return
-        turn = next(
-            (t for t in transcript.turns if t.speaker == speaker and t.entry_id), None
-        )
-        if turn is None:
-            self.status.set_text(f"No turn of {speaker} can be named.")
+        if not turn.entry_id or not turn.centroid_id:
+            self.status.set_text(f"{turn.label} has no voice print to name.")
             return
 
         endpoint = self.config.audio_endpoint
         session_id = transcript.session_id
         entry_id = turn.entry_id
+        centroid_id = turn.centroid_id
+        speaker = turn.speaker
         self.status.set_text(f"Naming {speaker} as {name}…")
 
         def work() -> None:
@@ -707,15 +754,24 @@ class Overlay(Gtk.ApplicationWindow):
                 GLib.idle_add(
                     self.status.set_text, f"Could not name {speaker}: {error}"
                 )
+            except Exception as error:
+                GLib.idle_add(
+                    self.status.set_text, f"Could not name {speaker}: {error}"
+                )
             else:
-                GLib.idle_add(self._speaker_renamed, speaker, name)
+                GLib.idle_add(self._speaker_renamed, centroid_id, speaker, name)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _speaker_renamed(self, speaker: str, name: str) -> bool:
+    def _speaker_renamed(self, centroid_id: str, speaker: str, name: str) -> bool:
         if self.transcript is not None:
-            self.set_transcript(self.transcript.renamed(speaker, name))
-        self.status.set_text(f"{speaker} is now {name}, for every recording.")
+            self.set_transcript(self.transcript.renamed(centroid_id, name))
+        # Deliberately not "for every recording": AudioAgent renames the voice
+        # print and this recording's entries, and leaves recordings already
+        # stored alone.
+        self.status.set_text(
+            f"{speaker} is now {name}. Later recordings will recognise the voice."
+        )
         return False
 
     @property
@@ -1118,7 +1174,10 @@ class SettingsDialog(Adw.PreferencesWindow):
         return False
 
     def _on_audio_changed(self, *_args) -> None:
-        self._on_setting_changed()
+        # apply() before refreshing: _on_setting_changed only *schedules* the
+        # write, so both refreshes would otherwise read the previous endpoint
+        # and the previous switch position.
+        self.apply()
         self.refresh_audio()
         self.overlay.refresh_audio_status()
 

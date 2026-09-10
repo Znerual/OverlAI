@@ -91,6 +91,12 @@ def _post(endpoint: str, path: str, payload, timeout: float, transport) -> dict:
             response = client.post(path, json=payload)
             response.raise_for_status()
             body = response.json()
+    except httpx.HTTPStatusError as error:
+        # A status error means AudioAgent answered and refused. Reported as
+        # unreachable it would send the user looking for a dead service, and
+        # the reason it gave would be thrown away - HTTPStatusError is an
+        # httpx.HTTPError, so this must be caught first.
+        raise AudioAgentError(_refusal(error)) from error
     except httpx.HTTPError as error:
         raise AudioAgentDown(f"AudioAgent is not reachable: {error}") from error
     except ValueError as error:
@@ -101,6 +107,16 @@ def _post(endpoint: str, path: str, payload, timeout: float, transport) -> dict:
     if body.get("status") == "error":
         raise AudioAgentError(body.get("message") or "AudioAgent refused")
     return body
+
+
+def _refusal(error: httpx.HTTPStatusError) -> str:
+    """What AudioAgent said when it refused, or failing that, the status."""
+    try:
+        message = error.response.json().get("message")
+    except ValueError:
+        message = None
+    status = error.response.status_code
+    return message or f"AudioAgent refused with HTTP {status}"
 
 
 @dataclass(frozen=True)

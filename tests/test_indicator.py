@@ -17,13 +17,15 @@ class FakeTray:
 
     def __init__(self):
         self.label = None
-        self.shown = 0
+        self.state = None
+        self.closed = 0
 
-    def set_label(self, label):
+    def show(self, state, label):
+        self.state = state
         self.label = label
 
     def close(self):
-        self.shown += 1
+        self.closed += 1
 
 
 def test_the_label_says_which_state_audio_is_in():
@@ -62,7 +64,8 @@ def test_an_indicator_repeating_a_state_says_nothing_again():
 
 def test_only_the_states_worth_interrupting_for_are_notified():
     """A notification is an interruption, so idle is not one."""
-    assert STATES["listening"] in NOTIFICATION_STATES.values()
+    assert "listening" in NOTIFICATION_STATES
+    assert "transcribing" in NOTIFICATION_STATES
     assert "idle" not in NOTIFICATION_STATES
 
 

@@ -125,7 +125,7 @@ def test_renaming_a_speaker_relabels_only_that_speakers_turns():
         )
     )
 
-    renamed = transcript.renamed("SPEAKER_03", "Alice")
+    renamed = transcript.renamed("c2", "Alice")
 
     assert [t.speaker for t in renamed.turns] == ["Alice", "Bob"]
     assert renamed.session_id == transcript.session_id
@@ -147,3 +147,32 @@ def test_the_label_says_when_the_length_cap_was_hit():
     )
 
     assert "length cap reached" in transcript.label()
+
+
+def test_renaming_follows_the_voice_print_not_the_label():
+    """Two voices can share a label; only one of them is being named.
+
+    Matching on the label would relabel turns the server did not rename, and
+    then tell the model a second person's words were spoken by the first.
+    """
+    transcript = Transcript.from_payload(
+        payload(
+            entry("SPEAKER_03", "first voice", FIRST, embedding_id="c2", id="e1"),
+            entry("SPEAKER_03", "other voice", SECOND, embedding_id="c9", id="e2"),
+        )
+    )
+
+    renamed = transcript.renamed("c2", "Alice")
+
+    assert [t.speaker for t in renamed.turns] == ["Alice", "SPEAKER_03"]
+
+
+def test_naming_needs_the_turn_that_was_clicked():
+    transcript = Transcript.from_payload(
+        payload(
+            entry("SPEAKER_03", "one", FIRST, embedding_id="c2", id="e1"),
+            entry("SPEAKER_04", "two", SECOND, embedding_id="c9", id="e2"),
+        )
+    )
+
+    assert [t.entry_id for t in transcript.turns if t.can_be_named] == ["e1", "e2"]

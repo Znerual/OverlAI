@@ -34,6 +34,11 @@ One user-facing knob, in the place the user already edits settings.
   the machine is always in memory.** This is the feature, not a side effect. It
   is also why the indicator is not optional: something must be visible whenever
   audio is being held or a Listen is open.
+- The indicator shows **state only, with no menu**, which is less than was
+  planned. AppIndicator3's `set_menu` takes a GTK3 `Gtk.Menu`, and GTK3 and
+  GTK4 cannot both be loaded into one process, so a tray menu is unreachable
+  without a GNOME Shell extension of our own. The hotkeys and the window are
+  the interaction; the indicator only says what is happening.
 - Capture sources are shared (AudioAgent ADR-0004), so holding them blocks no
   other application. Capturing a monitor does keep its sink un-suspended for as
   long as it is held, which with standby on means permanently.

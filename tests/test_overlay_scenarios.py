@@ -19,7 +19,7 @@ if not Gtk.init_check():
 from test_shot import png_bytes
 
 from overlai import ui
-from overlai.audioagent import AudioAgentDown
+from overlai.audioagent import AudioAgentDown, Listening
 from overlai.models import ModelInfo
 from overlai.shot import Shot
 from overlai.transcript import Transcript
@@ -253,4 +253,126 @@ def test_stopping_a_listen_that_never_started_recovers_the_button(overlay):
     overlay._listening = True
     overlay._listen_id = None
     overlay.listen_toggle()
+    assert not overlay._listening
+
+
+def test_stopping_while_the_listen_is_still_starting_does_not_orphan_it(
+    overlay, monkeypatch
+):
+    """AudioAgent would otherwise record on to its own length cap.
+
+    Pressing the hotkey twice inside the start round trip left the Listen open
+    with the button showing idle, so the next press opened a second one.
+    """
+    stopped = []
+    monkeypatch.setattr(
+        ui, "listen_stop", lambda *a, **k: stopped.append(k.get("listen_id")) or None
+    )
+
+    overlay._listening = True
+    overlay._starting = True
+    overlay._stop_listening()  # the second press, before the id arrived
+    assert not overlay._listening
+
+    overlay._listen_began(Listening("abc123", 20.0, "standby"))
+    for _ in range(200):
+        if stopped:
+            break
+        time.sleep(0.01)
+        while GLib.main_context_default().pending():
+            GLib.main_context_default().iteration(False)
+
+    assert stopped == ["abc123"], "the orphaned Listen was never stopped"
+
+
+def test_naming_a_speaker_uses_the_turn_that_was_clicked(overlay, monkeypatch):
+    """Two voice prints can wear one label; naming is permanent.
+
+    Re-deriving the turn from the label sent the first matching entry_id and
+    named the wrong person's voice.
+    """
+    sent = {}
+    monkeypatch.setattr(
+        ui, "rename_speaker", lambda *a, **k: sent.update(k) or None
+    )
+    transcript = Transcript.from_payload(
+        {
+            "session_id": "s1",
+            "turns": [
+                {
+                    "id": "e1",
+                    "speaker": "SPEAKER_03",
+                    "text": "first voice",
+                    "timestamp": 1789048991.0,
+                    "role": "sys",
+                    "embedding_id": "c2",
+                },
+                {
+                    "id": "e2",
+                    "speaker": "SPEAKER_03",
+                    "text": "other voice",
+                    "timestamp": 1789048995.0,
+                    "role": "sys",
+                    "embedding_id": "c9",
+                },
+            ],
+        }
+    )
+    overlay.set_transcript(transcript)
+
+    overlay._rename_speaker(transcript.turns[1], "Alice")
+    for _ in range(200):
+        if sent:
+            break
+        time.sleep(0.01)
+
+    assert sent["entry_id"] == "e2"
+    assert sent["name"] == "Alice"
+
+
+def test_an_optimistic_rename_relabels_only_the_named_voice(overlay, monkeypatch):
+    monkeypatch.setattr(ui, "rename_speaker", lambda *a, **k: None)
+    overlay.set_transcript(
+        Transcript.from_payload(
+            {
+                "session_id": "s1",
+                "turns": [
+                    {
+                        "id": "e1",
+                        "speaker": "SPEAKER_03",
+                        "text": "one",
+                        "timestamp": 1.0,
+                        "role": "sys",
+                        "embedding_id": "c2",
+                    },
+                    {
+                        "id": "e2",
+                        "speaker": "SPEAKER_03",
+                        "text": "two",
+                        "timestamp": 2.0,
+                        "role": "sys",
+                        "embedding_id": "c9",
+                    },
+                ],
+            }
+        )
+    )
+
+    overlay._speaker_renamed("c2", "SPEAKER_03", "Alice")
+
+    assert [t.speaker for t in overlay.transcript.turns] == ["Alice", "SPEAKER_03"]
+
+
+def test_shutting_down_ends_an_open_listen(overlay, monkeypatch):
+    """Withdrawing the indicator without this leaves it recording, unseen."""
+    stopped = []
+    monkeypatch.setattr(
+        ui, "listen_stop", lambda *a, **k: stopped.append(k.get("listen_id")) or None
+    )
+    overlay._listening = True
+    overlay._listen_id = "abc123"
+
+    overlay.abandon_listen()
+
+    assert stopped == ["abc123"]
     assert not overlay._listening
