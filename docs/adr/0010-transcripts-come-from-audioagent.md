@@ -57,7 +57,20 @@ OverlAI asks for a Transcript over HTTP and displays it.
 
 - The Transcript feature has a hard dependency on a second service being up.
   `GET /api/status` is polled to decide whether to offer it at all, so the
-  failure is a disabled button rather than an error after the fact.
+  failure is a disabled button rather than an error after the fact. The poll
+  runs at Daemon start and again on every Show and Restore, and the control
+  starts insensitive rather than sensitive: the state before the first answer
+  is "unknown", and offering a Listen then would be the error-after-the-fact
+  this bullet exists to avoid.
+- Nobody starts AudioAgent by hand. `overlai.service` declares
+  `Wants=audioagent.service`, so starting OverlAI starts AudioAgent, and a
+  machine where the installer skipped AudioAgent is unaffected — `Wants` on a
+  missing unit is a no-op, which `Requires` would not be.
+- The Hugging Face token stays AudioAgent's concern. The installer only checks
+  that *some* token exists — `$HF_TOKEN`, or the one `huggingface-cli login`
+  cached — and writes `.env` only from an explicit `$HF_TOKEN`. Copying the
+  cached token would give AudioAgent a second source of it that could go
+  stale.
 - OverlAI's dependency list is unchanged: it already had `httpx`.
 - A Transcript is held as structured Turns, not text, because naming a Speaker
   needs the centroid id per Turn. The consequence is that a Transcript is not

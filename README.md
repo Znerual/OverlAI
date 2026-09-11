@@ -110,10 +110,18 @@ Two things worth knowing before you turn it on:
   hear what that machine hears. Without it, the microphone button is hidden and
   nothing else changes.
 
-The installer checks for a CUDA GPU with enough free memory and an `$HF_TOKEN`
-with the [pyannote terms](https://hf.co/pyannote/speaker-diarization-community-1)
-accepted, and skips the whole step cleanly if either is missing. Install it
-later with `OVERLAI_WITH_AUDIO=yes ./install.sh`.
+The installer checks for a CUDA GPU with enough free memory and a Hugging Face
+token with the [pyannote terms](https://hf.co/pyannote/speaker-diarization-community-1)
+accepted — either `$HF_TOKEN` or the one `huggingface-cli login` cached — and
+skips the whole step cleanly if either is missing. Install it later with
+`OVERLAI_WITH_AUDIO=yes ./install.sh`, or point the installer at a checkout you
+already have with `AUDIOAGENT_DIR=/path/to/AudioAgent`.
+
+Once installed, AudioAgent runs as its own systemd user unit and OverlAI's unit
+`Wants` it, so starting OverlAI starts AudioAgent and neither needs starting by
+hand. If the microphone button is greyed out, AudioAgent is not answering on
+`http://localhost:8010`: the button's tooltip says why, and
+`systemctl --user status audioagent` says the rest.
 
 The transcript panel is not editable: naming a speaker needs the voice print
 behind each turn, so corrections belong in AudioAgent's own UI at

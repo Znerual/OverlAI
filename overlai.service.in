@@ -3,6 +3,13 @@ Description=OverlAI overlay daemon
 Documentation=file://__REPO__/README.md
 PartOf=graphical-session.target
 After=graphical-session.target
+# Transcripts need AudioAgent up, and nobody should have to start it by hand:
+# OverlAI pulls it in. Wants, not Requires - AudioAgent is optional, and on a
+# machine where the installer skipped it this line is a no-op. The Listen
+# control is still probe-driven, so ordering here is a convenience, not a
+# contract. See docs/adr/0010-transcripts-come-from-audioagent.md.
+Wants=audioagent.service
+After=audioagent.service
 
 [Service]
 Type=simple

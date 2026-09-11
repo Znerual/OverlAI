@@ -19,7 +19,7 @@ if not Gtk.init_check():
 from test_shot import png_bytes
 
 from overlai import ui
-from overlai.audioagent import AudioAgentDown, Listening
+from overlai.audioagent import AudioAgentDown, AudioAgentStatus, Listening
 from overlai.models import ModelInfo
 from overlai.shot import Shot
 from overlai.transcript import Transcript
@@ -224,6 +224,31 @@ def test_a_transcript_is_sent_with_the_first_question(overlay, monkeypatch):
     assert "messages" in sent, "the request never went out"
     assert "<transcript>" in sent["messages"][-1]["content"]
     assert "the budget" in sent["messages"][-1]["content"]
+
+
+def test_the_mic_button_waits_for_a_probe_before_offering_a_listen(overlay):
+    assert not overlay.mic_button.get_sensitive()
+    assert "AudioAgent" in overlay.mic_button.get_tooltip_text()
+
+
+def test_an_absent_audioagent_is_a_disabled_button_carrying_the_reason(overlay):
+    overlay._apply_audio_status(
+        AudioAgentStatus(False, "AudioAgent is not reachable: nope")
+    )
+    assert not overlay.mic_button.get_sensitive()
+    assert "not reachable" in overlay.mic_button.get_tooltip_text()
+
+    overlay._apply_audio_status(AudioAgentStatus(True, buffered_seconds=30.0))
+    assert overlay.mic_button.get_sensitive()
+
+
+def test_a_restore_re_probes_so_a_dead_audioagent_does_not_stay_offered(
+    overlay, monkeypatch
+):
+    probes = []
+    monkeypatch.setattr(overlay, "refresh_audio_status", lambda: probes.append(1))
+    overlay.restore_overlay()
+    assert probes == [1]
 
 
 def test_listening_is_refused_while_a_reply_is_streaming(overlay):

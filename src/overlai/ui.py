@@ -135,9 +135,11 @@ class Overlay(Gtk.ApplicationWindow):
         camera.connect("clicked", lambda _button: self.capture())
         header.pack_end(camera)
         self.mic_button = Gtk.Button(icon_name="audio-input-microphone-symbolic")
-        self.mic_button.set_tooltip_text(
-            "Listen and attach the transcript as Context (Ctrl+Shift+L)"
-        )
+        # Insensitive until a probe says otherwise: a Listen needs AudioAgent,
+        # and offering the control before we know would turn an absent service
+        # into an error after the fact. See docs/adr/0010.
+        self.mic_button.set_sensitive(False)
+        self.mic_button.set_tooltip_text("Checking for AudioAgent…")
         self.mic_button.connect("clicked", lambda _button: self.listen_toggle())
         header.pack_end(self.mic_button)
         gear = Gtk.Button(icon_name="emblem-system-symbolic")
@@ -313,6 +315,7 @@ class Overlay(Gtk.ApplicationWindow):
         A Show refills Context from the clipboard; here the user has just
         chosen what the Context should be, so that would fight them.
         """
+        self.refresh_audio_status()
         self.present()
         self.question_view.grab_focus()
 

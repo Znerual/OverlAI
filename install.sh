@@ -21,6 +21,7 @@ AUDIOAGENT_REF=${AUDIOAGENT_REF:-v0.2.0}
 AUDIOAGENT_DIR=${AUDIOAGENT_DIR:-$HOME/.local/share/audioagent}
 # Whisper large-v3-turbo plus a pyannote pipeline measure ~3.4 GiB resident.
 AUDIOAGENT_MIN_VRAM_MIB=${AUDIOAGENT_MIN_VRAM_MIB:-5000}
+HF_TOKEN_CACHE="${HF_HOME:-$HOME/.cache/huggingface}/token"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$1"; }
 
@@ -32,7 +33,9 @@ if ! command -v uv >/dev/null; then
   echo "uv is required: https://docs.astral.sh/uv/" >&2
   exit 1
 fi
-uv venv --python /usr/bin/python3 --system-site-packages "$REPO/.venv"
+# --clear so a re-run is an install, not an error: `uv venv` refuses an
+# existing venv, and the installer has to be runnable after every update.
+uv venv --clear --python /usr/bin/python3 --system-site-packages "$REPO/.venv"
 uv pip install --quiet --python "$REPO/.venv/bin/python" -e "$REPO"
 "$REPO/.venv/bin/python" - <<'PROBE' || { echo "Missing GTK4/libadwaita Python bindings: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" >&2; exit 1; }
 import sys
@@ -142,8 +145,12 @@ install_audioagent() {
       reason="only ${free} MiB of GPU memory free, ${AUDIOAGENT_MIN_VRAM_MIB} MiB needed"
     fi
   fi
-  if [[ -z "$reason" && -z "${HF_TOKEN:-}" ]]; then
-    reason="\$HF_TOKEN is not set (accept the terms at https://hf.co/pyannote/speaker-diarization-community-1 and export a token)"
+  # The token is AudioAgent's business, not ours: it reads $HF_TOKEN, and
+  # huggingface_hub falls back to the token `huggingface-cli login` cached.
+  # Either one counts here; the gate exists only so a machine with no token at
+  # all is told before models start downloading.
+  if [[ -z "$reason" && -z "${HF_TOKEN:-}" && ! -s "$HF_TOKEN_CACHE" ]]; then
+    reason="no Hugging Face token (accept the terms at https://hf.co/pyannote/speaker-diarization-community-1, then export \$HF_TOKEN or run: huggingface-cli login)"
   fi
   if [[ -n "$reason" ]]; then
     say "Skipping AudioAgent: $reason"
@@ -158,9 +165,17 @@ install_audioagent() {
     mkdir -p "$(dirname "$AUDIOAGENT_DIR")"
     git clone --quiet "$AUDIOAGENT_REPO" "$AUDIOAGENT_DIR"
   fi
-  git -C "$AUDIOAGENT_DIR" checkout --quiet "$AUDIOAGENT_REF"
+  # Only when it is not already there: $AUDIOAGENT_DIR may be a checkout
+  # someone works in, and detaching their branch onto the same commit buys
+  # nothing.
+  if [[ "$(git -C "$AUDIOAGENT_DIR" rev-parse HEAD)" \
+     != "$(git -C "$AUDIOAGENT_DIR" rev-parse "$AUDIOAGENT_REF^{commit}")" ]]; then
+    git -C "$AUDIOAGENT_DIR" checkout --quiet "$AUDIOAGENT_REF"
+  fi
 
-  if [[ ! -f "$AUDIOAGENT_DIR/.env" ]]; then
+  # Written only from an explicit $HF_TOKEN. A cached login token needs no
+  # copy, and copying it would give AudioAgent a second, staler source.
+  if [[ -n "${HF_TOKEN:-}" && ! -f "$AUDIOAGENT_DIR/.env" ]]; then
     printf 'HF_TOKEN=%s\n' "$HF_TOKEN" > "$AUDIOAGENT_DIR/.env"
     chmod 600 "$AUDIOAGENT_DIR/.env"
   fi
