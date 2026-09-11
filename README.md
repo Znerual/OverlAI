@@ -120,12 +120,12 @@ already have with `AUDIOAGENT_DIR=/path/to/AudioAgent`.
 Once installed, AudioAgent runs as its own systemd user unit and OverlAI's unit
 `Wants` it, so starting OverlAI starts AudioAgent and neither needs starting by
 hand. If the microphone button is greyed out, AudioAgent is not answering on
-`http://localhost:8010`: the button's tooltip says why, and
+`http://localhost:8110`: the button's tooltip says why, and
 `systemctl --user status audioagent` says the rest.
 
 The transcript panel is not editable: naming a speaker needs the voice print
 behind each turn, so corrections belong in AudioAgent's own UI at
-`http://localhost:8010`, which keeps the recording. See
+`http://localhost:8110`, which keeps the recording. See
 [ADR-0010](docs/adr/0010-transcripts-come-from-audioagent.md) and
 [ADR-0011](docs/adr/0011-a-listen-reaches-backwards.md).
 

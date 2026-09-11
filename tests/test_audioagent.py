@@ -12,7 +12,7 @@ from overlai.audioagent import (
     rename_speaker,
 )
 
-BASE = "http://localhost:8010"
+BASE = "http://localhost:8110"
 
 
 def transport(handler):

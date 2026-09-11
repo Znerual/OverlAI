@@ -17,8 +17,8 @@ import httpx
 from .transcript import Transcript
 
 # AudioAgent can only capture the machine it runs on, so a remote endpoint
-# would transcribe the wrong room. It binds 0.0.0.0:8010 anyway.
-DEFAULT_ENDPOINT = "http://localhost:8010"
+# would transcribe the wrong room. It binds 0.0.0.0:8110 anyway.
+DEFAULT_ENDPOINT = "http://localhost:8110"
 
 # AudioAgent sizes its ring buffer to this, so asking for more gets less.
 MAX_PREROLL_SECONDS = 300.0

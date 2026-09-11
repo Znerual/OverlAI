@@ -151,7 +151,7 @@ def test_appearance_settings_round_trip(tmp_path):
 
 def test_the_audio_defaults_point_at_a_local_audioagent():
     config = Config()
-    assert config.audio_endpoint == "http://localhost:8010"
+    assert config.audio_endpoint == "http://localhost:8110"
     assert config.preroll_seconds == 30.0
     assert config.listen_enabled is True
 

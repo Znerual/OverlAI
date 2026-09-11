@@ -203,7 +203,7 @@ sys.stdout.write(text)
   systemctl --user daemon-reload
   systemctl --user enable --now audioagent.service
 
-  say "AudioAgent is listening in standby on http://localhost:8010"
+  say "AudioAgent is listening in standby on http://localhost:8110"
   echo "    Your microphone is open from login and the last 30s of audio is"
   echo "    held in memory. That is what lets a transcript start before you"
   echo "    asked for one. Stop it with: systemctl --user disable --now audioagent"

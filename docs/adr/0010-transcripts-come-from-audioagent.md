@@ -37,10 +37,12 @@ development machine, it should not:
 OverlAI is a client. AudioAgent captures, transcribes, attributes and archives;
 OverlAI asks for a Transcript over HTTP and displays it.
 
-- Transport is HTTP to `http://localhost:8010` by default, configurable in the
+- Transport is HTTP to `http://localhost:8110` by default, configurable in the
   Preset. **Localhost is the only sensible value**: AudioAgent can only capture
   the machine it runs on, so a remote endpoint would transcribe the wrong room.
-  It binds `0.0.0.0:8010`, which does not make it remote-appropriate.
+  It binds `0.0.0.0:8110`, which does not make it remote-appropriate. The port
+  was 8010 until ports 8000-8050 were reserved for development work; a
+  resident service does not belong in a range people bind ad hoc.
 - A Listen is two calls: `POST /api/listen/start` with the Pre-roll wanted,
   then `POST /api/listen/{id}/stop`, which blocks while the audio is
   transcribed and returns the Turns. The wait is bounded by the Listen cap.
