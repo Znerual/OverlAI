@@ -72,7 +72,9 @@ def main(argv: list[str] | None = None) -> int:
         return run(args.config)
 
     try:
-        print(ipc.send(args.command))
+        reply = ipc.send(args.command)
+    except TimeoutError:
+        reply = "expired"
     except OSError:
         print(
             "overlai: no daemon listening. Start it with "
@@ -80,6 +82,17 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    if reply == "expired":
+        # Not "no daemon": it is there, just too slow, most likely swapped
+        # out. It drops this press rather than act on it late.
+        print(
+            f"overlai: the daemon did not answer within "
+            f"{ipc.HOTKEY_TIMEOUT:g}s, so this press was dropped. "
+            "Logs: journalctl --user -u overlai",
+            file=sys.stderr,
+        )
+        return 1
+    print(reply)
     return 0
 
 

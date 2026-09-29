@@ -2,6 +2,7 @@
 
 import os
 import signal
+import time
 from contextlib import suppress
 
 import gi
@@ -26,6 +27,7 @@ class OverlaiDaemon(Gtk.Application):
         self.overlay: Overlay | None = None
         self._service: Gio.SocketService | None = None
         self._readers: set[Gio.DataInputStream] = set()
+        self._presses = ipc.PressFilter()
 
     def do_activate(self) -> None:
         if self.overlay is not None:
@@ -116,10 +118,15 @@ class OverlaiDaemon(Gtk.Application):
         with suppress(GLib.Error):
             connection.get_output_stream().write_all(f"{reply}\n".encode(), None)
 
-    def _dispatch(self, command: str) -> str:
+    def _dispatch(self, line: str) -> str:
         overlay = self.overlay
         if overlay is None:
             return "not ready"
+        request = ipc.parse_request(line)
+        refusal = self._presses.refusal(request, time.monotonic())
+        if refusal is not None:
+            return refusal
+        command = request.command
         if command == "ping":
             return "pong"
         if command == "toggle":
@@ -134,6 +141,7 @@ class OverlaiDaemon(Gtk.Application):
             overlay.listen_and_show()
         else:
             return f"unknown command: {command}"
+        self._presses.settle(command, time.monotonic())
         return "ok"
 
 
