@@ -1,4 +1,4 @@
-"""Talking to LM Studio's OpenAI-compatible API.
+"""Talking to a Preset's Backend over the OpenAI-compatible API.
 
 Deliberately synchronous: the UI runs these in a worker thread and marshals
 deltas back with ``GLib.idle_add``, which is less machinery than driving an
@@ -9,22 +9,22 @@ from collections.abc import Callable
 
 import httpx
 
-from .config import Config
+from .config import DEFAULT_TIMEOUT, Preset
 from .models import ModelInfo, catalog_from_v0, catalog_from_v1, group_models
 from .stream import parse_sse_line
 from .think import ThinkStripper
 
 
 def _client(
-    config: Config, api_key: str, transport=None, base_url: str | None = None
+    preset: Preset, timeout: float, transport=None, base_url: str | None = None
 ) -> httpx.Client:
     headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    if preset.api_key:
+        headers["Authorization"] = f"Bearer {preset.api_key}"
     return httpx.Client(
-        base_url=base_url or config.base_url,
+        base_url=base_url or preset.base_url,
         headers=headers,
-        timeout=config.timeout,
+        timeout=timeout,
         transport=transport,
     )
 
@@ -42,12 +42,12 @@ def v0_url(base_url: str) -> str | None:
 
 
 def stream_reply(
-    config: Config,
+    preset: Preset,
     messages: list[dict[str, str]],
     *,
-    api_key: str,
     on_delta: Callable[[str], None],
     should_cancel: Callable[[], bool] | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
     transport=None,
 ) -> str:
     """Stream one Reply, calling ``on_delta`` with each displayable fragment.
@@ -56,14 +56,14 @@ def stream_reply(
     leaves behind: whatever arrived is worth keeping.
     """
     payload = {
-        "model": config.model_id,
+        "model": preset.model_id,
         "messages": messages,
-        "temperature": config.temperature,
-        "max_tokens": config.max_tokens,
+        "temperature": preset.temperature,
+        "max_tokens": preset.max_tokens,
         "stream": True,
         # Qwen3 and friends read this to skip Thinking entirely; servers that
         # don't understand it ignore it, and think.py catches the leftovers.
-        "chat_template_kwargs": {"enable_thinking": config.thinking},
+        "chat_template_kwargs": {"enable_thinking": preset.thinking},
     }
 
     stripper = ThinkStripper()
@@ -75,7 +75,7 @@ def stream_reply(
             on_delta(text)
 
     with (
-        _client(config, api_key, transport) as client,
+        _client(preset, timeout, transport) as client,
         client.stream("POST", "/chat/completions", json=payload) as response,
     ):
         if response.status_code >= 400:
@@ -91,17 +91,17 @@ def stream_reply(
 
 
 def fetch_models(
-    config: Config, *, api_key: str, transport=None
+    preset: Preset, *, timeout: float = DEFAULT_TIMEOUT, transport=None
 ) -> dict[str, list[str]]:
-    """Ask the server which Models it has, grouped by Quant."""
-    with _client(config, api_key, transport) as client:
+    """Ask the Backend which Models it has, grouped by Quant."""
+    with _client(preset, timeout, transport) as client:
         response = client.get("/models")
         response.raise_for_status()
         return group_models(response.json())
 
 
 def fetch_catalog(
-    config: Config, *, api_key: str, transport=None
+    preset: Preset, *, timeout: float = DEFAULT_TIMEOUT, transport=None
 ) -> dict[str, ModelInfo]:
     """The Models, with vision support and residency where the server says.
 
@@ -110,10 +110,10 @@ def fetch_catalog(
     Anything else about that endpoint failing is not an error: we fall back to
     the portable ``/v1/models`` and leave vision support unknown.
     """
-    url = v0_url(config.base_url)
+    url = v0_url(preset.base_url)
     if url:
         try:
-            with _client(config, api_key, transport, base_url=url) as client:
+            with _client(preset, timeout, transport, base_url=url) as client:
                 response = client.get("/models")
                 response.raise_for_status()
                 catalog = catalog_from_v0(response.json())
@@ -122,7 +122,7 @@ def fetch_catalog(
         except (httpx.HTTPError, ValueError):
             pass
 
-    with _client(config, api_key, transport) as client:
+    with _client(preset, timeout, transport) as client:
         response = client.get("/models")
         response.raise_for_status()
         return catalog_from_v1(response.json())

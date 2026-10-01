@@ -4,8 +4,6 @@ import json
 
 import httpx
 
-from .config import API_KEY_ENV
-
 
 class BackendError(Exception):
     """An error the server reported, either in a body or mid-stream."""
@@ -50,8 +48,7 @@ def describe_error(error: Exception) -> str:
         status = error.response.status_code
         if status in (401, 403):
             return (
-                f"Token rejected ({status}). Check api_key in the config file "
-                f"or ${API_KEY_ENV}."
+                f"Token rejected ({status}). Check the Preset's API token in settings."
             )
         if status == 404:
             return (

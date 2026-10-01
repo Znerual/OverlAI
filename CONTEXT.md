@@ -1,6 +1,6 @@
 # OverlAI
 
-A keyboard-summoned overlay for sending what you were just looking at — or just hearing — to a remote LM Studio server, and getting an answer back onto the clipboard. Its purpose is to make consulting a local LLM a reflex rather than a task.
+A keyboard-summoned overlay for sending what you were just looking at — or just hearing — to a self-hosted LLM server, and getting an answer back onto the clipboard. Its purpose is to make consulting a local LLM a reflex rather than a task.
 
 ## Language
 
@@ -97,7 +97,7 @@ The act of obtaining a Transcript: the Overlay is not on screen, AudioAgent is a
 _Avoid_: Record, capture (reserved for Shots), dictate
 
 **Pre-roll**:
-How far back a Listen reaches — the audio already buffered when it began. Part of the Preset.
+How far back a Listen reaches — the audio already buffered when it began. Shared by every Preset.
 _Avoid_: Lookback, backfill, history, buffer
 
 **Question**:
@@ -115,11 +115,15 @@ _Avoid_: Reasoning, chain of thought, scratchpad
 ## Configuration
 
 **Preset**:
-The single editable set of settings, covering what to ask — Model, Quant, temperature, max tokens, system prompt, Thinking on/off — where to listen (the AudioAgent endpoint, the Pre-roll, the Listen cap), and the Appearance. Lives in the config file; there is exactly one, and it is edited through the settings button.
-_Avoid_: Profile, config, options
+One way of asking, under a name no other Preset shares: a Backend, the API token for it, the Model and Quant chosen from what that Backend offers, and the request settings — temperature, max tokens, system prompt, Thinking on/off. There are any number of Presets and exactly one is selected; every Question goes to the selected Preset, including a follow-up after a switch mid-Conversation. Where to listen and the Appearance are not part of any Preset.
+_Avoid_: Profile, config, options, backend (the Backend is only the server)
+
+**Backend**:
+The OpenAI-compatible server a Preset points at, addressed by its base URL. Several Presets may share one Backend, each carrying its own token.
+_Avoid_: Server, provider, endpoint (reserved for AudioAgent's address), connection
 
 **Appearance**:
-The half of the Preset that governs how the Overlay looks: Scheme, Glass, and the two font sizes. Named separately because it changes nothing about what is sent to the Model.
+The settings that govern how the Overlay looks: Scheme, Glass, and the two font sizes. Shared by every Preset, because it changes nothing about what is sent to the Model.
 _Avoid_: Theme, style, look
 
 **Scheme**:
@@ -135,7 +139,7 @@ One of the regions holding text — Context, Question, Transcript, Reply. What d
 _Avoid_: Box, field, card
 
 **Model**:
-A base model offered by the LM Studio server, identified without its quantization suffix (`qwen3.8-27b`). Embedding models are not Models: they cannot answer a Question.
+A base model offered by a Backend, identified without its quantization suffix (`qwen3.8-27b`). Embedding models are not Models: they cannot answer a Question.
 _Avoid_: LLM, backend
 
 **Vision model**:
@@ -149,7 +153,7 @@ _Avoid_: Variant, precision, quantisation (use the short form)
 ## The audio side
 
 **AudioAgent**:
-The separate always-on service that owns the microphone, the models and the Speakers. OverlAI is only its client: it holds no audio, loads no models, and stores no voice prints. Named as itself, never as "the backend" — that is the LM Studio server.
+The separate always-on service that owns the microphone, the models and the Speakers. OverlAI is only its client: it holds no audio, loads no models, and stores no voice prints. Never a Backend, and never called one.
 _Avoid_: The audio server, the transcription backend
 
 **Centroid**:

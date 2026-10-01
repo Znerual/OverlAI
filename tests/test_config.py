@@ -1,31 +1,34 @@
 import pytest
 
-from overlai.config import Config, load_config, resolve_api_key, save_config
+from overlai.config import Config, Preset, load_config, save_config
 
 
-def test_defaults_point_at_the_configured_backend():
+def test_the_default_is_one_lm_studio_preset_that_is_selected():
     config = Config()
-    assert config.base_url == "http://10.103.251.185:11242/v1"
-    assert config.model == "qwen3.8-27b"
-    assert config.quant == "q6_k_xl"
-    assert config.temperature == pytest.approx(0.3)
-    assert config.max_tokens == 2048
-    assert config.thinking is False
+    assert [preset.name for preset in config.presets] == ["LM Studio"]
+    preset = config.preset
+    assert preset.name == "LM Studio"
+    assert preset.base_url == "http://10.103.251.185:11242/v1"
+    assert preset.model == "qwen3.8-27b"
+    assert preset.quant == "q6_k_xl"
+    assert preset.temperature == pytest.approx(0.3)
+    assert preset.max_tokens == 2048
+    assert preset.thinking is False
     assert config.idle_timeout == 1800
 
 
 def test_model_id_joins_model_and_quant():
-    assert Config(model="qwen3.8-27b", quant="q6_k_xl").model_id == (
+    assert Preset(model="qwen3.8-27b", quant="q6_k_xl").model_id == (
         "qwen3.8-27b@q6_k_xl"
     )
 
 
 def test_model_id_omits_an_absent_quant():
-    assert Config(model="gemma-4-31b-it", quant="").model_id == "gemma-4-31b-it"
+    assert Preset(model="gemma-4-31b-it", quant="").model_id == "gemma-4-31b-it"
 
 
 def test_a_trailing_slash_on_the_base_url_is_normalised_away():
-    assert Config(base_url="http://host:1/v1/").base_url == "http://host:1/v1"
+    assert Preset(base_url="http://host:1/v1/").base_url == "http://host:1/v1"
 
 
 def test_a_missing_config_file_yields_defaults():
@@ -35,15 +38,23 @@ def test_a_missing_config_file_yields_defaults():
 def test_a_saved_config_round_trips(tmp_path):
     path = tmp_path / "config.toml"
     original = Config(
-        model="gemma-4-31b-it",
-        quant="",
-        temperature=0.9,
-        max_tokens=100,
-        thinking=True,
+        presets=[
+            Preset(
+                name="Gemma",
+                base_url="http://other:1234/v1",
+                model="gemma-4-31b-it",
+                quant="",
+                temperature=0.9,
+                max_tokens=100,
+                thinking=True,
+                api_key="secret",
+                system_prompt='he said "hi"\nthen left',
+            ),
+            Preset(name="LM Studio", api_key="another"),
+        ],
+        selected_preset="LM Studio",
         ui_font_size=14,
         text_font_size=15,
-        api_key="secret",
-        system_prompt='he said "hi"\nthen left',
     )
     save_config(original, str(path))
     assert load_config(str(path)) == original
@@ -51,43 +62,91 @@ def test_a_saved_config_round_trips(tmp_path):
 
 def test_a_saved_config_is_not_world_readable(tmp_path):
     path = tmp_path / "config.toml"
-    save_config(Config(api_key="secret"), str(path))
+    save_config(Config(presets=[Preset(api_key="secret")]), str(path))
     assert path.stat().st_mode & 0o077 == 0
 
 
 def test_unknown_keys_in_the_file_are_ignored(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('model = "gemma-4-31b-it"\nnonsense = 1\n')
-    assert load_config(str(path)).model == "gemma-4-31b-it"
-
-
-def test_the_config_file_wins_over_the_environment():
-    resolved = resolve_api_key(
-        Config(api_key="from-file"), {"LM_STUDIO_API_KEY": "env"}
+    path.write_text(
+        'nonsense = 1\n\n[[preset]]\nname = "A"\nmodel = "gemma-4-31b-it"\n'
+        "nonsense = 2\n"
     )
-    assert resolved == "from-file"
+    assert load_config(str(path)).preset.model == "gemma-4-31b-it"
 
 
-def test_the_environment_is_the_fallback_when_the_file_has_no_key():
-    assert resolve_api_key(Config(api_key=""), {"LM_STUDIO_API_KEY": "env"}) == "env"
+def test_a_config_from_before_presets_becomes_one_lm_studio_preset(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'base_url = "http://old:1/v1"\napi_key = "tok"\nmodel = "gemma"\n'
+        'quant = ""\ntemperature = 0.7\nmax_tokens = 512\nthinking = true\n'
+        'system_prompt = "Be brief."\nscheme = "dark"\n'
+    )
+    config = load_config(str(path), environ={})
+    assert config.presets == [
+        Preset(
+            name="LM Studio",
+            base_url="http://old:1/v1",
+            api_key="tok",
+            model="gemma",
+            quant="",
+            temperature=0.7,
+            max_tokens=512,
+            thinking=True,
+            system_prompt="Be brief.",
+        )
+    ]
+    assert config.preset.name == "LM Studio"
+    assert config.scheme == "dark"
 
 
-def test_no_key_anywhere_resolves_to_empty():
-    assert resolve_api_key(Config(api_key=""), {}) == ""
+def test_migration_takes_the_exported_token_once_when_the_file_had_none(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('model = "gemma"\n')
+    config = load_config(str(path), environ={"LM_STUDIO_API_KEY": "env"})
+    assert config.preset.api_key == "env"
+
+
+def test_migration_keeps_a_token_the_file_already_had(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('api_key = "from-file"\n')
+    config = load_config(str(path), environ={"LM_STUDIO_API_KEY": "env"})
+    assert config.preset.api_key == "from-file"
+
+
+def test_a_preset_without_a_token_never_borrows_the_exported_one(tmp_path):
+    # The exported token belongs to one Backend; lending it to every Preset
+    # with an empty field would send it to whichever Backend that names.
+    path = tmp_path / "config.toml"
+    path.write_text('[[preset]]\nname = "Elsewhere"\nbase_url = "http://x/v1"\n')
+    config = load_config(str(path), environ={"LM_STUDIO_API_KEY": "env"})
+    assert config.preset.api_key == ""
+
+
+def test_a_selected_name_that_no_preset_has_falls_back_to_the_first(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'selected_preset = "Gone"\n\n[[preset]]\nname = "A"\n\n[[preset]]\nname = "B"\n'
+    )
+    assert load_config(str(path)).preset.name == "A"
 
 
 def test_non_ascii_survives_the_round_trip(tmp_path):
     # json.dumps would emit 🙂 here, which TOML rejects outright,
     # and a rejected file silently reverts every setting to its default.
     path = tmp_path / "config.toml"
-    original = Config(system_prompt="Be concise 🙂 — always", api_key="tok123")
+    original = Config(
+        presets=[Preset(system_prompt="Be concise 🙂 — always", api_key="tok123")]
+    )
     save_config(original, str(path))
     assert load_config(str(path)) == original
 
 
 def test_quotes_backslashes_and_control_characters_survive(tmp_path):
     path = tmp_path / "config.toml"
-    original = Config(api_key='a"b\\c', system_prompt="tab\there\x7fdel")
+    original = Config(
+        presets=[Preset(api_key='a"b\\c', system_prompt="tab\there\x7fdel")]
+    )
     save_config(original, str(path))
     assert load_config(str(path)) == original
 
@@ -171,3 +230,87 @@ def test_the_audio_settings_survive_a_round_trip(tmp_path):
 def test_an_absurd_preroll_is_clamped_rather_than_sent():
     assert Config(preroll_seconds=9999.0).preroll_seconds == 300.0
     assert Config(preroll_seconds=-5.0).preroll_seconds == 0.0
+
+
+# ---------- managing Presets ----------
+
+
+def test_a_new_preset_copies_the_selected_one_and_becomes_selected():
+    config = Config(presets=[Preset(name="Qwen", system_prompt="Mine.", api_key="t")])
+    added = config.add_preset()
+    assert added.name == "Copy of Qwen"
+    assert (added.system_prompt, added.api_key) == ("Mine.", "t")
+    assert config.preset is added
+    assert [preset.name for preset in config.presets] == ["Qwen", "Copy of Qwen"]
+
+
+def test_copying_twice_still_gives_every_preset_its_own_name():
+    config = Config(presets=[Preset(name="Qwen")])
+    config.add_preset()
+    config.select_preset("Qwen")
+    assert config.add_preset().name == "Copy of Qwen (2)"
+
+
+def test_renaming_the_selected_preset_keeps_it_selected():
+    config = Config(presets=[Preset(name="LM Studio")])
+    config.rename_preset("Workstation")
+    assert config.preset.name == "Workstation"
+    assert config.selected_preset == "Workstation"
+
+
+def test_a_name_another_preset_has_is_refused():
+    # The dropdown is the only way to tell Presets apart, and the selection
+    # is stored by name.
+    config = Config(presets=[Preset(name="A"), Preset(name="B")], selected_preset="B")
+    with pytest.raises(ValueError, match="already"):
+        config.rename_preset("A")
+    assert [preset.name for preset in config.presets] == ["A", "B"]
+
+
+def test_a_blank_name_is_refused():
+    config = Config()
+    with pytest.raises(ValueError):
+        config.rename_preset("   ")
+    assert config.preset.name == "LM Studio"
+
+
+def test_deleting_the_selected_preset_selects_its_neighbour():
+    config = Config(
+        presets=[Preset(name="A"), Preset(name="B"), Preset(name="C")],
+        selected_preset="B",
+    )
+    config.delete_preset()
+    assert [preset.name for preset in config.presets] == ["A", "C"]
+    assert config.preset.name == "A"
+
+
+def test_the_last_preset_cannot_be_deleted():
+    config = Config()
+    with pytest.raises(ValueError):
+        config.delete_preset()
+    assert len(config.presets) == 1
+
+
+def test_a_migrated_config_is_written_back_so_the_token_is_read_only_once(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('model = "gemma"\n')
+    load_config(str(path), environ={"LM_STUDIO_API_KEY": "env"})
+    config = load_config(str(path), environ={})
+    assert config.preset.api_key == "env"
+    assert config.preset.model == "gemma"
+    assert path.stat().st_mode & 0o077 == 0
+
+
+def test_a_hand_edited_file_with_repeated_names_keeps_every_preset_reachable(
+    tmp_path,
+):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[preset]]\nname = "A"\nmodel = "one"\n\n'
+        '[[preset]]\nname = "A"\nmodel = "two"\n\n'
+        '[[preset]]\nmodel = "three"\n'
+    )
+    config = load_config(str(path))
+    assert [preset.name for preset in config.presets] == ["A", "A (2)", "LM Studio"]
+    config.select_preset("A (2)")
+    assert config.preset.model == "two"

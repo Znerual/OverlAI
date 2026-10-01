@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from overlai.chat import fetch_catalog, fetch_models, stream_reply, v0_url
-from overlai.config import Config
+from overlai.config import Preset
 from overlai.stream import BackendError
 
 MESSAGES = [{"role": "user", "content": "hi"}]
@@ -17,12 +17,11 @@ def transport(handler):
     return httpx.MockTransport(handler)
 
 
-def collect(handler, config=None, **kwargs):
+def collect(handler, preset=None, **kwargs):
     seen = []
     reply = stream_reply(
-        config or Config(),
+        preset or Preset(api_key="tok"),
         MESSAGES,
-        api_key="tok",
         on_delta=seen.append,
         transport=transport(handler),
         **kwargs,
@@ -64,13 +63,22 @@ def test_the_request_carries_the_model_id_and_sampling_settings():
         captured["url"] = str(request.url)
         return sse('{"choices":[{"delta":{"content":"x"}}]}')
 
-    collect(handler, Config(model="gemma-4-31b-it", quant="", max_tokens=64))
+    collect(
+        handler,
+        Preset(
+            base_url="http://elsewhere:9/v1",
+            api_key="tok",
+            model="gemma-4-31b-it",
+            quant="",
+            max_tokens=64,
+        ),
+    )
     assert captured["model"] == "gemma-4-31b-it"
     assert captured["temperature"] == pytest.approx(0.3)
     assert captured["max_tokens"] == 64
     assert captured["stream"] is True
     assert captured["auth"] == "Bearer tok"
-    assert captured["url"].endswith("/v1/chat/completions")
+    assert captured["url"] == "http://elsewhere:9/v1/chat/completions"
 
 
 def test_thinking_is_disabled_at_the_request_level_by_default():
@@ -80,7 +88,7 @@ def test_thinking_is_disabled_at_the_request_level_by_default():
         captured.update(__import__("json").loads(request.read()))
         return sse('{"choices":[{"delta":{"content":"x"}}]}')
 
-    collect(handler, Config(thinking=False))
+    collect(handler, Preset(thinking=False))
     assert captured["chat_template_kwargs"] == {"enable_thinking": False}
 
 
@@ -91,7 +99,7 @@ def test_enabling_thinking_asks_the_server_for_it():
         captured.update(__import__("json").loads(request.read()))
         return sse('{"choices":[{"delta":{"content":"x"}}]}')
 
-    collect(handler, Config(thinking=True))
+    collect(handler, Preset(thinking=True))
     assert captured["chat_template_kwargs"] == {"enable_thinking": True}
 
 
@@ -122,9 +130,8 @@ def test_cancellation_stops_consuming_the_stream():
 
     seen = []
     reply = stream_reply(
-        Config(),
+        Preset(),
         MESSAGES,
-        api_key="tok",
         on_delta=seen.append,
         transport=transport(handler),
         should_cancel=lambda: len(seen) >= 3,
@@ -140,7 +147,7 @@ def test_fetch_models_returns_grouped_models():
             200, json={"data": [{"id": "a@q4"}, {"id": "a@q6"}, {"id": "b"}]}
         )
 
-    assert fetch_models(Config(), api_key="tok", transport=transport(handler)) == {
+    assert fetch_models(Preset(), transport=transport(handler)) == {
         "a": ["q4", "q6"],
         "b": [],
     }
@@ -165,7 +172,7 @@ def test_the_catalog_prefers_v0_so_vision_support_is_known():
             },
         )
 
-    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    catalog = fetch_catalog(Preset(), transport=transport(handler))
     assert catalog["qwen3.8-27b"].vision is True
     assert catalog["qwen3.8-27b"].is_loaded("q6_k_xl")
     assert catalog["gpt-oss-20b"].vision is False
@@ -180,7 +187,7 @@ def test_a_server_without_v0_falls_back_to_v1():
             return httpx.Response(404, text="not found")
         return httpx.Response(200, json={"data": [{"id": "llama@q4"}]})
 
-    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    catalog = fetch_catalog(Preset(), transport=transport(handler))
     assert seen == ["/api/v0/models", "/v1/models"]
     assert catalog["llama"].vision is None
     assert catalog["llama"].quants == ["q4"]
@@ -192,5 +199,22 @@ def test_a_v0_that_returns_nonsense_falls_back_too():
             return httpx.Response(200, text="<html>not json</html>")
         return httpx.Response(200, json={"data": [{"id": "llama"}]})
 
-    catalog = fetch_catalog(Config(), api_key="tok", transport=transport(handler))
+    catalog = fetch_catalog(Preset(), transport=transport(handler))
     assert list(catalog) == ["llama"]
+
+
+def test_the_model_list_is_asked_for_with_the_presets_own_token():
+    seen = []
+
+    def handler(request):
+        seen.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json={"data": []})
+
+    fetch_catalog(
+        Preset(base_url="http://other:1/v1", api_key="secret"),
+        transport=transport(handler),
+    )
+    assert seen == [
+        ("http://other:1/api/v0/models", "Bearer secret"),
+        ("http://other:1/v1/models", "Bearer secret"),
+    ]

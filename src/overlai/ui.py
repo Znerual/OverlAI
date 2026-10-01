@@ -3,6 +3,7 @@
 import threading
 import time
 from contextlib import suppress
+from dataclasses import replace
 
 import gi
 
@@ -22,7 +23,7 @@ from .audioagent import (
 from .capture import take_shot
 from .chat import fetch_catalog, stream_reply
 from .clipboard import copy_reply, read_text
-from .config import CONFIG_PATH, Config, load_config, resolve_api_key, save_config
+from .config import CONFIG_PATH, Config, Preset, load_config, save_config
 from .conversation import Conversation
 from .desktop import desktop_prefers_dark, watch_color_scheme
 from .indicator import build_indicator
@@ -107,6 +108,9 @@ class Overlay(Gtk.ApplicationWindow):
         self.shot: Shot | None = None
         self._capture_cancellable: Gio.Cancellable | None = None
         self._catalog: dict[str, ModelInfo] = {}
+        # Which Backend the catalog describes, and which fetch may replace it.
+        self._catalog_source: tuple[str, str] | None = None
+        self._catalog_id = 0
         self._capturing = False
         self.transcript: Transcript | None = None
         self._listen_id: str | None = None
@@ -190,9 +194,7 @@ class Overlay(Gtk.ApplicationWindow):
         self.transcript_box.append(strip)
         self.transcript_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.transcript_list.add_css_class("overlai-input")
-        self.transcript_box.append(
-            _scrolled(self.transcript_list, min_height=110)
-        )
+        self.transcript_box.append(_scrolled(self.transcript_list, min_height=110))
         transcript_panel = _field("Transcript", self.transcript_box)
         transcript_panel.add_css_class("overlai-input")
         self.transcript_panel = transcript_panel
@@ -507,9 +509,7 @@ class Overlay(Gtk.ApplicationWindow):
             # intent and let _listen_began stop the Listen it is about to
             # learn the id of.
             self._listening = False
-            self.status.set_text(
-                "Stopping…" if self._starting else "Not listening."
-            )
+            self.status.set_text("Stopping…" if self._starting else "Not listening.")
             self._set_mic_state()
             return
 
@@ -684,9 +684,7 @@ class Overlay(Gtk.ApplicationWindow):
             speaker.set_tooltip_text(f"Name this voice ({turn.label})")
             # The Turn itself, not its label: the label is what identifies a
             # voice print least well, and naming the wrong one is permanent.
-            speaker.connect(
-                "clicked", lambda _b, t=turn: self._ask_speaker_name(t)
-            )
+            speaker.connect("clicked", lambda _b, t=turn: self._ask_speaker_name(t))
         else:
             speaker = Gtk.Label(label=turn.label, xalign=0, valign=Gtk.Align.START)
             speaker.add_css_class("overlai-hint")
@@ -790,16 +788,30 @@ class Overlay(Gtk.ApplicationWindow):
 
     def refresh_catalog(self) -> None:
         """Learn in the background which Models can read a Shot."""
-        config, api_key = self.config, resolve_api_key(self.config)
+        preset, timeout = replace(self.config.preset), self.config.timeout
+        # Another Backend's Models say nothing about this one's: unknown is
+        # honest, the previous server's word is not.
+        source = (preset.base_url, preset.api_key)
+        if source != self._catalog_source:
+            self._catalog = {}
+            self._catalog_source = source
+        self._catalog_id += 1
+        catalog_id = self._catalog_id
 
         def work() -> None:
             try:
-                catalog = fetch_catalog(config, api_key=api_key)
+                catalog = fetch_catalog(preset, timeout=timeout)
             except Exception:
                 return
-            GLib.idle_add(self.set_catalog, catalog)
+            GLib.idle_add(self._catalog_arrived, catalog, catalog_id)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _catalog_arrived(self, catalog: dict[str, ModelInfo], catalog_id: int) -> bool:
+        # A slower fetch for the Preset switched away from must not land last.
+        if catalog_id == self._catalog_id:
+            self.set_catalog(catalog)
+        return False
 
     def _shot_refusal(self) -> str | None:
         """Why this Shot cannot be sent to this Model, if it cannot.
@@ -809,11 +821,12 @@ class Overlay(Gtk.ApplicationWindow):
         """
         if self.shot is None:
             return None
-        info = self._catalog.get(self.config.model)
+        model = self.config.preset.model
+        info = self._catalog.get(model)
         if info is None or info.vision is not False:
             return None
         return (
-            f"{self.config.model} cannot read images. Pick a vision model in "
+            f"{model} cannot read images. Pick a vision model in "
             "settings, or discard the screenshot."
         )
 
@@ -865,7 +878,7 @@ class Overlay(Gtk.ApplicationWindow):
         if first_turn and self.transcript is not None:
             transcript = self.transcript.as_text()
         messages = build_messages(
-            system=self.config.system_prompt,
+            system=self.config.preset.system_prompt,
             context=context,
             question=question,
             history=history,
@@ -885,10 +898,11 @@ class Overlay(Gtk.ApplicationWindow):
             now=time.monotonic(),
         )
 
+        # A copy of the Preset as it is now: settings may edit it mid-Reply.
+        preset = replace(self.config.preset)
         self._begin_turn(question)
-        api_key = resolve_api_key(self.config)
         threading.Thread(
-            target=self._worker, args=(messages, api_key, self._turn_id), daemon=True
+            target=self._worker, args=(messages, preset, self._turn_id), daemon=True
         ).start()
 
     def _begin_turn(self, question: str) -> None:
@@ -902,19 +916,21 @@ class Overlay(Gtk.ApplicationWindow):
         self.set_shot(None)
         _set_text(self.question_view, "")
         self.copy_button.set_sensitive(False)
-        self.status.set_text(f"Asking {self.config.model_id}…")
+        # Naming the Preset makes a switch mid-Conversation visible.
+        preset = self.config.preset
+        self.status.set_text(f"Asking {preset.name} · {preset.model_id}…")
 
         prefix = SEPARATOR if _text(self.reply_view) else ""
         self._append(f"{prefix}› {question}\n\n")
 
     def _worker(
-        self, messages: list[dict[str, str]], api_key: str, turn: int
+        self, messages: list[dict[str, str]], preset: Preset, turn: int
     ) -> None:
         try:
             reply = stream_reply(
-                self.config,
+                preset,
                 messages,
-                api_key=api_key,
+                timeout=self.config.timeout,
                 on_delta=lambda text: GLib.idle_add(self._append, text),
                 should_cancel=lambda: self._cancelled or turn != self._turn_id,
             )
@@ -1004,7 +1020,7 @@ class Overlay(Gtk.ApplicationWindow):
 
 
 class SettingsDialog(Adw.PreferencesWindow):
-    """The gear button's window, editing the one Preset.
+    """The gear button's window: the Presets, and the settings they share.
 
     An Adw.PreferencesWindow, so it follows GNOME's convention and applies
     every change instantly (ADR-0009). Text fields that trigger work commit on
@@ -1020,6 +1036,9 @@ class SettingsDialog(Adw.PreferencesWindow):
         self._catalog: dict[str, ModelInfo] = dict(overlay.catalog)
         self._committed: dict[Adw.EntryRow, str] = {}
         self._apply_pending = 0
+        # Bumped whenever the Preset being edited changes, so a model list
+        # still arriving for the previous one is dropped instead of shown.
+        self._fetch_id = 0
         self._loading = True
 
         self.add(self._backend_page())
@@ -1032,18 +1051,42 @@ class SettingsDialog(Adw.PreferencesWindow):
     # ------------------------------------------------------------------ pages
 
     def _backend_page(self) -> Adw.PreferencesPage:
-        config = self.overlay.config
+        preset = self.overlay.config.preset
         page = Adw.PreferencesPage(title="Model", icon_name="network-server-symbolic")
+
+        preset_group = Adw.PreferencesGroup(
+            title="Preset",
+            description="Everything below belongs to the selected Preset.",
+        )
+        self.preset_row = Adw.ComboRow(title="Preset")
+        self.preset_row.connect("notify::selected", self._on_preset_selected)
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER)
+        add.set_tooltip_text("Copy this Preset into a new one")
+        add.connect("clicked", lambda _button: self._add_preset())
+        self.preset_row.add_suffix(add)
+        self.delete_button = Gtk.Button(
+            icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER
+        )
+        self.delete_button.set_tooltip_text("Delete this Preset")
+        self.delete_button.connect("clicked", lambda _button: self._delete_preset())
+        self.preset_row.add_suffix(self.delete_button)
+        preset_group.add(self.preset_row)
+
+        self.name_row = Adw.EntryRow(title="Name", text=preset.name)
+        self._commit_on_focus_out(self.name_row, self._on_name_changed)
+        preset_group.add(self.name_row)
+        self._show_preset_names()
+        page.add(preset_group)
 
         group = Adw.PreferencesGroup(title="Model")
         self.model_row = Adw.ComboRow(
-            title="Model", model=Gtk.StringList.new([config.model])
+            title="Model", model=Gtk.StringList.new([preset.model])
         )
         self.model_row.connect("notify::selected", self._on_model_selected)
         group.add(self.model_row)
 
         self.quant_row = Adw.ComboRow(
-            title="Quantization", model=Gtk.StringList.new([config.quant or "—"])
+            title="Quantization", model=Gtk.StringList.new([preset.quant or "—"])
         )
         self.quant_row.connect("notify::selected", self._on_setting_changed)
         group.add(self.quant_row)
@@ -1060,11 +1103,11 @@ class SettingsDialog(Adw.PreferencesWindow):
             title="Server",
             description="Committed when you leave the field or press Enter.",
         )
-        self.base_url_row = Adw.EntryRow(title="Base URL", text=config.base_url)
+        self.base_url_row = Adw.EntryRow(title="Base URL", text=preset.base_url)
         self._commit_on_focus_out(self.base_url_row, self._on_server_changed)
         server.add(self.base_url_row)
 
-        self.api_key_row = Adw.PasswordEntryRow(title="API token", text=config.api_key)
+        self.api_key_row = Adw.PasswordEntryRow(title="API token", text=preset.api_key)
         self._commit_on_focus_out(self.api_key_row, self._on_server_changed)
         server.add(self.api_key_row)
         page.add(server)
@@ -1073,7 +1116,7 @@ class SettingsDialog(Adw.PreferencesWindow):
         # An EntryRow would swallow Enter as "commit", so a multi-line system
         # prompt could never be written or repaired again.
         self.system_prompt = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        _set_text(self.system_prompt, config.system_prompt)
+        _set_text(self.system_prompt, preset.system_prompt)
         prompt_focus = Gtk.EventControllerFocus()
         prompt_focus.connect("leave", lambda _c: self._on_setting_changed())
         self.system_prompt.add_controller(prompt_focus)
@@ -1085,20 +1128,20 @@ class SettingsDialog(Adw.PreferencesWindow):
 
         self.temperature_row = Adw.SpinRow.new_with_range(0.0, 2.0, 0.05)
         self.temperature_row.set_title("Temperature")
-        self.temperature_row.set_value(config.temperature)
+        self.temperature_row.set_value(preset.temperature)
         self.temperature_row.connect("notify::value", self._on_setting_changed)
         request.add(self.temperature_row)
 
         self.max_tokens_row = Adw.SpinRow.new_with_range(64, 32768, 64)
         self.max_tokens_row.set_title("Max tokens")
-        self.max_tokens_row.set_value(config.max_tokens)
+        self.max_tokens_row.set_value(preset.max_tokens)
         self.max_tokens_row.connect("notify::value", self._on_setting_changed)
         request.add(self.max_tokens_row)
 
         self.thinking_row = Adw.SwitchRow(
             title="Let the model think first",
             subtitle="Slower, and the reasoning is never shown or copied",
-            active=config.thinking,
+            active=preset.thinking,
         )
         self.thinking_row.connect("notify::active", self._on_setting_changed)
         request.add(self.thinking_row)
@@ -1202,8 +1245,7 @@ class SettingsDialog(Adw.PreferencesWindow):
         self.glass_row = Adw.SpinRow.new_with_range(MIN_GLASS, MAX_GLASS, 0.05)
         self.glass_row.set_title("Glass")
         self.glass_row.set_subtitle(
-            "1.00 is an ordinary opaque window. Light clamps at "
-            f"{LIGHT_MIN_GLASS:.2f}."
+            f"1.00 is an ordinary opaque window. Light clamps at {LIGHT_MIN_GLASS:.2f}."
         )
         self.glass_row.set_value(config.glass)
         self.glass_row.connect("notify::value", self._on_setting_changed)
@@ -1272,7 +1314,7 @@ class SettingsDialog(Adw.PreferencesWindow):
         self.refresh_models()
 
     def apply(self) -> None:
-        """Write the Preset and restyle the Overlay. There is no Save button."""
+        """Write every Preset and restyle the Overlay. There is no Save button."""
         self.overlay.config = self._collect(self.overlay.config)
         save_config(self.overlay.config, self.overlay.config_path)
         self.overlay.apply_appearance()
@@ -1281,44 +1323,163 @@ class SettingsDialog(Adw.PreferencesWindow):
         self.overlay.refresh_catalog()
 
     def _collect(self, base: Config) -> Config:
-        return Config(
-            base_url=self.base_url_row.get_text().strip(),
-            api_key=self.api_key_row.get_text().strip(),
-            model=self._selected_model(),
-            quant=self._selected_quant(),
-            temperature=self.temperature_row.get_value(),
-            max_tokens=int(self.max_tokens_row.get_value()),
-            timeout=base.timeout,
-            thinking=self.thinking_row.get_active(),
-            idle_timeout=base.idle_timeout,
+        edited = self._edited_preset(base.preset)
+        return replace(
+            base,
+            presets=[
+                edited if preset is base.preset else preset for preset in base.presets
+            ],
             audio_endpoint=self.audio_endpoint_row.get_text().strip(),
             preroll_seconds=self.preroll_row.get_value(),
             listen_enabled=self.listen_row.get_active(),
-            system_prompt=_text(self.system_prompt),
             scheme=SCHEME_ORDER[self.scheme_row.get_selected()],
             glass=self.glass_row.get_value(),
             ui_font_size=int(self.ui_font_row.get_value()),
             text_font_size=int(self.text_font_row.get_value()),
         )
 
+    def _edited_preset(self, base: Preset) -> Preset:
+        """The selected Preset as this window's fields currently describe it."""
+        return replace(
+            base,
+            base_url=self.base_url_row.get_text().strip(),
+            api_key=self.api_key_row.get_text().strip(),
+            model=self._selected_model(),
+            quant=self._selected_quant(),
+            temperature=self.temperature_row.get_value(),
+            max_tokens=int(self.max_tokens_row.get_value()),
+            thinking=self.thinking_row.get_active(),
+            system_prompt=_text(self.system_prompt),
+        )
+
+    # ----------------------------------------------------------------- presets
+
+    def _show_preset_names(self) -> None:
+        """Refill the dropdown, keeping the selected Preset selected."""
+        config = self.overlay.config
+        names = [preset.name for preset in config.presets]
+        shown = self.preset_row.get_model()
+        was_loading = self._loading
+        self._loading = True
+        # Replacing the model from inside its own notify::selected handler
+        # makes the row notify again, forever; a plain switch keeps the names.
+        if (
+            shown is None
+            or [shown.get_string(i) for i in range(shown.get_n_items())] != names
+        ):
+            self.preset_row.set_model(Gtk.StringList.new(names))
+        index = names.index(config.preset.name)
+        if self.preset_row.get_selected() != index:
+            self.preset_row.set_selected(index)
+        self._loading = was_loading
+        # There must always be a Preset to ask.
+        self.delete_button.set_sensitive(len(names) > 1)
+
+    def _flush(self) -> None:
+        """Write a pending edit now, before the Preset it belongs to changes.
+
+        Only a pending one: applying regardless would save whatever the Model
+        row merely displays, such as a stand-in for a Model the server lost.
+        """
+        if self._apply_pending:
+            GLib.source_remove(self._apply_pending)
+            self._apply_pending = 0
+            self.apply()
+
+    def _on_preset_selected(self, *_args) -> None:
+        if self._loading:
+            return
+        item = self.preset_row.get_selected_item()
+        if item is None:
+            return
+        self._flush()
+        self.overlay.config.select_preset(item.get_string())
+        self._switched()
+
+    def _add_preset(self) -> None:
+        self._flush()
+        self.overlay.config.add_preset()
+        self._switched()
+
+    def _delete_preset(self) -> None:
+        # An edit still pending belongs to the Preset being deleted.
+        if self._apply_pending:
+            GLib.source_remove(self._apply_pending)
+            self._apply_pending = 0
+        try:
+            self.overlay.config.delete_preset()
+        except ValueError as error:
+            self.add_toast(Adw.Toast(title=str(error)))
+            return
+        self._switched()
+
+    def _on_name_changed(self, *_args) -> None:
+        try:
+            self.overlay.config.rename_preset(self.name_row.get_text())
+        except ValueError as error:
+            self.add_toast(Adw.Toast(title=str(error)))
+        # Shown either way: a refused name reverts, an accepted one is trimmed.
+        self._load_text(self.name_row, self.overlay.config.preset.name)
+        save_config(self.overlay.config, self.overlay.config_path)
+        self._show_preset_names()
+
+    def _switched(self) -> None:
+        """Show the newly selected Preset and make it the one asked."""
+        save_config(self.overlay.config, self.overlay.config_path)
+        self._show_preset_names()
+        self._show_preset()
+        self.overlay.refresh_catalog()
+        self.refresh_models()
+
+    def _show_preset(self) -> None:
+        preset = self.overlay.config.preset
+        self._loading = True
+        self._load_text(self.name_row, preset.name)
+        self._load_text(self.base_url_row, preset.base_url)
+        self._load_text(self.api_key_row, preset.api_key)
+        # The Model list is the previous Backend's until the refetch lands.
+        self._catalog = {}
+        self.model_row.set_model(Gtk.StringList.new([preset.model]))
+        self.model_row.set_selected(0)
+        self._sync_quants()
+        _set_text(self.system_prompt, preset.system_prompt)
+        self.temperature_row.set_value(preset.temperature)
+        self.max_tokens_row.set_value(preset.max_tokens)
+        self.thinking_row.set_active(preset.thinking)
+        self._loading = False
+
+    def _load_text(self, row: Adw.EntryRow, text: str) -> None:
+        # Recorded as committed, so leaving the field does not write it back.
+        self._committed[row] = text
+        row.set_text(text)
+
     # ------------------------------------------------------------------ models
 
     def refresh_models(self) -> None:
         self.capability_row.set_subtitle("Fetching models…")
-        config = self._collect(self.overlay.config)
-        api_key = resolve_api_key(config)
+        preset = self._edited_preset(self.overlay.config.preset)
+        timeout = self.overlay.config.timeout
+        self._fetch_id += 1
+        fetch_id = self._fetch_id
 
         def work() -> None:
             try:
-                catalog = fetch_catalog(config, api_key=api_key)
+                catalog = fetch_catalog(preset, timeout=timeout)
             except Exception as error:
-                GLib.idle_add(self.capability_row.set_subtitle, describe_error(error))
+                GLib.idle_add(self._fetch_failed, describe_error(error), fetch_id)
             else:
-                GLib.idle_add(self._populate, catalog)
+                GLib.idle_add(self._populate, catalog, fetch_id)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _populate(self, catalog: dict[str, ModelInfo]) -> bool:
+    def _fetch_failed(self, message: str, fetch_id: int) -> bool:
+        if fetch_id == self._fetch_id:
+            self.capability_row.set_subtitle(message)
+        return False
+
+    def _populate(self, catalog: dict[str, ModelInfo], fetch_id: int) -> bool:
+        if fetch_id != self._fetch_id:
+            return False
         # Deliberately not pushed to the Overlay: this fetch used the window's
         # own fields, which may name a different server. apply() refreshes it.
         self._catalog = catalog
@@ -1347,7 +1508,7 @@ class SettingsDialog(Adw.PreferencesWindow):
 
     def _selected_model(self) -> str:
         item = self.model_row.get_selected_item()
-        return item.get_string() if item else self.overlay.config.model
+        return item.get_string() if item else self.overlay.config.preset.model
 
     def _selected_quant(self) -> str:
         if not self.quant_row.get_sensitive():
@@ -1367,14 +1528,15 @@ class SettingsDialog(Adw.PreferencesWindow):
     def _sync_quants(self) -> None:
         # An unknown model means we never got a list for it; keep the saved
         # quant rather than silently saving a bare base-model id.
+        saved = self.overlay.config.preset.quant
         info = self._catalog.get(self._selected_model())
         quants = info.quants if info else None
         if quants is None:
-            quants = [self.overlay.config.quant] if self.overlay.config.quant else []
+            quants = [saved] if saved else []
         self.quant_row.set_model(Gtk.StringList.new(quants or ["—"]))
         self.quant_row.set_sensitive(bool(quants))
-        if self.overlay.config.quant in quants:
-            self.quant_row.set_selected(quants.index(self.overlay.config.quant))
+        if saved in quants:
+            self.quant_row.set_selected(quants.index(saved))
 
     def _describe_selection(self) -> None:
         """Say whether this Model reads images and whether it is resident.

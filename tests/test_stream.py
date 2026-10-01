@@ -60,7 +60,7 @@ def test_a_401_points_at_the_token_not_the_network():
     )
     message = describe_error(error)
     assert "token" in message.lower()
-    assert "LM_STUDIO_API_KEY" in message
+    assert "settings" in message
 
 
 def test_a_404_is_reported_as_a_model_that_is_not_loaded():

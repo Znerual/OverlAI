@@ -18,7 +18,8 @@ seconds before you asked for it. Or all three at once.
 That creates the venv, installs the systemd user service, binds Super+A, and
 offers to install [AudioAgent](#transcripts), which supplies transcripts.
 It reads `$LM_STUDIO_API_KEY` from your environment once and copies it into
-`~/.config/overlai/config.toml`; the daemon itself never sees your `.bashrc`.
+the first Preset in `~/.config/overlai/config.toml`; after that the variable is
+never read again, so it cannot leak to another Preset's Backend.
 
 **Super+A is GNOME's application grid.** The installer unbinds it — see
 [ADR-0004](docs/adr/0004-hotkey-takes-over-gnome-super-a.md). `./uninstall.sh`
@@ -131,9 +132,15 @@ behind each turn, so corrections belong in AudioAgent's own UI at
 
 ## Settings
 
-The gear icon: model, quantization, base URL, API token, system prompt,
-temperature, max tokens, thinking on/off, font size, and — under Listening —
-the AudioAgent endpoint and how far back a transcript reaches. The model list comes
+The gear icon. A **Preset** is one way of asking: a name, a base URL, an API
+token, a model and quantization picked from that Backend's own list, a system
+prompt, temperature, max tokens, and thinking on/off. Keep as many as you like
+and pick one from the dropdown at the top of the Model page; **+** copies the
+selected one, the bin deletes it, and every question goes to the selected one —
+switching mid-conversation sends the follow-up, with its history, to the new
+Preset. Shared by all Presets: colour scheme, glass, font sizes, and — under
+Listening — the AudioAgent endpoint and how far back a transcript reaches.
+A config from before Presets becomes one called "LM Studio". The model list comes
 from LM Studio's `/api/v0/models`, which reports image support and which
 weights are resident; on any other OpenAI-compatible server it falls back to
 `/v1/models` and simply says image support is unknown. Everything lives in

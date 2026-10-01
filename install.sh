@@ -54,11 +54,11 @@ if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
   say "Writing $CONFIG_DIR/config.toml"
   "$REPO/.venv/bin/python" -c '
 import os
-from overlai.config import Config, save_config
+from overlai.config import Config, Preset, save_config
 from overlai.desktop import desktop_font_sizes
 ui, text = desktop_font_sizes(Config.ui_font_size, Config.text_font_size)
 save_config(Config(
-    api_key=os.environ.get("LM_STUDIO_API_KEY", ""),
+    presets=[Preset(api_key=os.environ.get("LM_STUDIO_API_KEY", ""))],
     ui_font_size=ui,
     text_font_size=text,
 ))
@@ -66,7 +66,7 @@ print(f"    interface {ui}pt, text {text}pt (from your desktop settings)")
 '
   [[ -n "${LM_STUDIO_API_KEY:-}" ]] \
     && say "Token copied from \$LM_STUDIO_API_KEY" \
-    || say "No \$LM_STUDIO_API_KEY found: add api_key to the config or via the gear icon"
+    || say "No \$LM_STUDIO_API_KEY found: set the API token via the gear icon"
 else
   say "Keeping the existing $CONFIG_DIR/config.toml"
 fi

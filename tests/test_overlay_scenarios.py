@@ -5,6 +5,7 @@ review found broken by inspection and they are cheap to pin down. They need a
 display, so they skip where there isn't one.
 """
 
+import threading
 import time
 
 import pytest
@@ -39,6 +40,15 @@ def overlay(tmp_path):
     window.destroy()
 
 
+def wait_for(condition, *, seconds: float = 2.0) -> None:
+    context = GLib.MainContext.default()
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        context.iteration(False)
+        time.sleep(0.005)
+    assert condition()
+
+
 def a_shot() -> Shot:
     return Shot.from_png(png_bytes(40, 30))
 
@@ -55,16 +65,91 @@ def test_a_shot_is_attached_and_discarded(overlay):
 
 def test_a_text_only_model_refuses_a_shot(overlay):
     overlay.set_catalog(TEXT_ONLY)
-    overlay.config.model, overlay.config.quant = "blind", ""
+    overlay.config.preset.model, overlay.config.preset.quant = "blind", ""
     overlay.set_shot(a_shot())
     assert "cannot read images" in overlay._shot_refusal()
 
 
 def test_a_vision_model_accepts_a_shot(overlay):
     overlay.set_catalog(VISION)
-    overlay.config.model, overlay.config.quant = "seeing", ""
+    overlay.config.preset.model, overlay.config.preset.quant = "seeing", ""
     overlay.set_shot(a_shot())
     assert overlay._shot_refusal() is None
+
+
+def test_the_vision_guard_reads_the_selected_presets_model(overlay):
+    overlay.set_catalog({**VISION, **TEXT_ONLY})
+    overlay.config.preset.model, overlay.config.preset.quant = "seeing", ""
+    blind = overlay.config.add_preset()
+    blind.model = "blind"
+    overlay.set_shot(a_shot())
+    assert "blind cannot read images" in overlay._shot_refusal()
+
+
+def test_switching_to_an_unreachable_backend_forgets_the_old_catalog(
+    overlay, monkeypatch
+):
+    # The old Backend's catalog says nothing about the new one's Models; kept,
+    # it would refuse (or wave through) a Shot on the wrong server's word.
+    monkeypatch.setattr(ui, "fetch_catalog", lambda *a, **k: TEXT_ONLY)
+    overlay.config.preset.model, overlay.config.preset.quant = "blind", ""
+    overlay.refresh_catalog()
+    wait_for(lambda: overlay.catalog == TEXT_ONLY)
+
+    def unreachable(*_a, **_k):
+        raise OSError("no route to host")
+
+    monkeypatch.setattr(ui, "fetch_catalog", unreachable)
+    elsewhere = overlay.config.add_preset()
+    elsewhere.base_url = "http://elsewhere:1/v1"
+    overlay.refresh_catalog()
+    assert overlay.catalog == {}
+
+
+def test_a_late_catalog_for_the_previous_preset_is_dropped(overlay, monkeypatch):
+    release = threading.Event()
+    delivered = []
+
+    def fetch(preset, **_kwargs):
+        if preset.base_url != "http://elsewhere:1/v1":
+            release.wait(2)
+            delivered.append("old")
+            return VISION
+        delivered.append("new")
+        return TEXT_ONLY
+
+    monkeypatch.setattr(ui, "fetch_catalog", fetch)
+    overlay.refresh_catalog()
+    overlay.config.add_preset().base_url = "http://elsewhere:1/v1"
+    overlay.refresh_catalog()
+    wait_for(lambda: overlay.catalog == TEXT_ONLY)
+
+    release.set()
+    wait_for(lambda: delivered == ["new", "old"])
+    context = GLib.MainContext.default()
+    while context.iteration(False):
+        pass
+    assert overlay.catalog == TEXT_ONLY
+
+
+def test_a_question_goes_to_the_selected_preset_and_says_so(overlay, monkeypatch):
+    sent = {}
+    monkeypatch.setattr(
+        ui, "stream_reply", lambda *a, **k: sent.setdefault("preset", a[0]) or ""
+    )
+    chosen = overlay.config.add_preset()
+    overlay.config.rename_preset("Workstation")
+    chosen.model, chosen.quant = "gemma", "q4"
+    overlay.question_view.get_buffer().set_text("hello?")
+
+    overlay.ask()
+    assert overlay.status.get_text() == "Asking Workstation · gemma@q4…"
+    for _ in range(200):
+        if "preset" in sent:
+            break
+        time.sleep(0.01)
+
+    assert sent.get("preset") == chosen
 
 
 def test_an_unknown_model_is_not_second_guessed(overlay):
@@ -317,9 +402,7 @@ def test_naming_a_speaker_uses_the_turn_that_was_clicked(overlay, monkeypatch):
     named the wrong person's voice.
     """
     sent = {}
-    monkeypatch.setattr(
-        ui, "rename_speaker", lambda *a, **k: sent.update(k) or None
-    )
+    monkeypatch.setattr(ui, "rename_speaker", lambda *a, **k: sent.update(k) or None)
     transcript = Transcript.from_payload(
         {
             "session_id": "s1",

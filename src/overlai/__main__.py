@@ -4,44 +4,36 @@ import argparse
 import sys
 
 from . import ipc
-from .config import API_KEY_ENV, CONFIG_PATH, load_config, resolve_api_key
+from .config import CONFIG_PATH, load_config
 
 
 def check(config_path: str) -> int:
-    """Diagnose the backend without needing the GUI."""
+    """Diagnose the selected Preset's Backend without needing the GUI."""
     from .chat import fetch_models
     from .stream import describe_error
 
     config = load_config(config_path)
-    api_key = resolve_api_key(config)
+    preset = config.preset
     print(f"config:  {config_path}")
-    print(f"backend: {config.base_url}")
-    print(f"model:   {config.model_id}")
-    print(
-        "token:   "
-        + (
-            "set (config file)"
-            if config.api_key
-            else f"set (${API_KEY_ENV})"
-            if api_key
-            else "MISSING"
-        )
-    )
+    print(f"preset:  {preset.name}")
+    print(f"backend: {preset.base_url}")
+    print(f"model:   {preset.model_id}")
+    print("token:   " + ("set" if preset.api_key else "MISSING"))
 
     try:
-        grouped = fetch_models(config, api_key=api_key)
+        grouped = fetch_models(preset, timeout=config.timeout)
     except Exception as error:
         print(f"result:  {describe_error(error)}")
         return 1
 
     print(f"result:  reachable, {len(grouped)} usable models")
-    quants = grouped.get(config.model)
+    quants = grouped.get(preset.model)
     if quants is None:
-        print(f"warning: '{config.model}' is not on the server")
+        print(f"warning: '{preset.model}' is not on the server")
         return 1
-    if config.quant and config.quant not in quants:
+    if preset.quant and preset.quant not in quants:
         print(
-            f"warning: quant '{config.quant}' unavailable; "
+            f"warning: quant '{preset.quant}' unavailable; "
             f"server has {', '.join(quants) or 'none'}"
         )
         return 1
