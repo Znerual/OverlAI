@@ -1078,6 +1078,19 @@ class SettingsDialog(Adw.PreferencesWindow):
         self._show_preset_names()
         page.add(preset_group)
 
+        server = Adw.PreferencesGroup(
+            title="Server",
+            description="Committed when you leave the field or press Enter.",
+        )
+        self.base_url_row = Adw.EntryRow(title="Base URL", text=preset.base_url)
+        self._commit_on_focus_out(self.base_url_row, self._on_server_changed)
+        server.add(self.base_url_row)
+
+        self.api_key_row = Adw.PasswordEntryRow(title="API token", text=preset.api_key)
+        self._commit_on_focus_out(self.api_key_row, self._on_server_changed)
+        server.add(self.api_key_row)
+        page.add(server)
+
         group = Adw.PreferencesGroup(title="Model")
         self.model_row = Adw.ComboRow(
             title="Model", model=Gtk.StringList.new([preset.model])
@@ -1098,19 +1111,6 @@ class SettingsDialog(Adw.PreferencesWindow):
         self.capability_row.add_suffix(refresh)
         group.add(self.capability_row)
         page.add(group)
-
-        server = Adw.PreferencesGroup(
-            title="Server",
-            description="Committed when you leave the field or press Enter.",
-        )
-        self.base_url_row = Adw.EntryRow(title="Base URL", text=preset.base_url)
-        self._commit_on_focus_out(self.base_url_row, self._on_server_changed)
-        server.add(self.base_url_row)
-
-        self.api_key_row = Adw.PasswordEntryRow(title="API token", text=preset.api_key)
-        self._commit_on_focus_out(self.api_key_row, self._on_server_changed)
-        server.add(self.api_key_row)
-        page.add(server)
 
         request = Adw.PreferencesGroup(title="Request")
         # An EntryRow would swallow Enter as "commit", so a multi-line system
@@ -1491,12 +1491,22 @@ class SettingsDialog(Adw.PreferencesWindow):
             return False
 
         current = self._selected_model()
+        saved_quant = self.overlay.config.preset.quant
         self._loading = True
         self.model_row.set_model(Gtk.StringList.new(names))
         self.model_row.set_selected(names.index(current) if current in names else 0)
         self._sync_quants()
         self._loading = False
-        if current in names:
+        if current in names and self._selected_quant() != saved_quant:
+            # A Quant this Backend does not offer, typically one copied from
+            # another Preset, is a 404 on every Question; nothing else here
+            # could be meant, so the fix is saved rather than only shown.
+            self.apply()
+            self.capability_row.set_subtitle(
+                f"'{saved_quant}' is not on this server — now using "
+                f"{self._selected_quant() or 'no quantization'}."
+            )
+        elif current in names:
             self._describe_selection()
         else:
             # Substituting the model silently would persist the replacement on
