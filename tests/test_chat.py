@@ -191,6 +191,9 @@ def test_a_server_without_v0_falls_back_to_v1():
     assert seen == ["/api/v0/models", "/v1/models"]
     assert catalog["llama"].vision is None
     assert catalog["llama"].quants == ["q4"]
+    # /v1 says nothing about residency: vLLM serves only what it has loaded,
+    # so "not loaded" would be a claim the server never made.
+    assert catalog["llama"].is_loaded("q4") is None
 
 
 def test_a_v0_that_returns_nonsense_falls_back_too():

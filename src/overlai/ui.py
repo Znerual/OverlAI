@@ -1562,9 +1562,15 @@ class SettingsDialog(Adw.PreferencesWindow):
             vision = "image support unknown"
         else:
             vision = "reads images" if info.vision else "text only"
-        loaded = (
+        loaded = info.is_loaded(self._selected_quant())
+        if loaded is None:
+            # The server never said; most that cannot say serve only what
+            # they have loaded, so a warning would only cry wolf.
+            self.capability_row.set_subtitle(vision)
+            return
+        residency = (
             "loaded"
-            if info.is_loaded(self._selected_quant())
+            if loaded
             else "not loaded — the first request waits for the server"
         )
-        self.capability_row.set_subtitle(f"{vision} · {loaded}")
+        self.capability_row.set_subtitle(f"{vision} · {residency}")

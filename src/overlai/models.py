@@ -15,11 +15,12 @@ class ModelInfo:
     quants: list[str] = field(default_factory=list)
     # True / False from /api/v0; None means we only had /v1 to go on.
     vision: bool | None = None
-    loaded: frozenset[str] = frozenset()
+    # Likewise: None when the server never said which Quants are resident.
+    loaded: frozenset[str] | None = None
 
-    def is_loaded(self, quant: str) -> bool:
+    def is_loaded(self, quant: str) -> bool | None:
         """Whether that Quant is resident, so an answer starts without a load."""
-        return quant in self.loaded
+        return None if self.loaded is None else quant in self.loaded
 
 
 def catalog_from_v0(response: dict) -> dict[str, ModelInfo]:

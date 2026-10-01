@@ -89,7 +89,7 @@ def test_the_v1_fallback_leaves_vision_unknown_rather_than_guessing():
 
     entry = catalog_from_v1(RESPONSE)["qwen3.8-27b"]
     assert entry.vision is None
-    assert entry.loaded == frozenset()
+    assert entry.loaded is None
     assert entry.quants == ["q4_k_s", "q4_k_xl", "q6_k_xl"]
 
 
