@@ -24,5 +24,7 @@ would be worse than either. Text fields that trigger work, the base URL and
 token, commit on focus-out rather than per keystroke, so a half-typed URL does
 not refetch the model list on every character.
 
-Nothing in these settings is destructive enough to want a Cancel; the one
-field worth fearing, the API token, is also the one nobody edits by accident.
+No single setting is destructive enough to want a Cancel; the one field
+worth fearing, the API token, is also the one nobody edits by accident.
+Deleting a whole Preset is the exception — it takes a token and a system
+prompt with it — so it asks first, and offers an Undo afterwards.

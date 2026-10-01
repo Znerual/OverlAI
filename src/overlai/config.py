@@ -6,6 +6,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from .audioagent import DEFAULT_ENDPOINT, MAX_PREROLL_SECONDS
 from .prompt import DEFAULT_SYSTEM_PROMPT
@@ -83,6 +84,13 @@ class Preset:
         return f"{self.model}@{self.quant}" if self.quant else self.model
 
 
+class DeletedPreset(NamedTuple):
+    """What an undo needs: the Preset, and where in the list it stood."""
+
+    preset: Preset
+    index: int
+
+
 @dataclass
 class Config:
     """Every Preset, which one is selected, and what all of them share."""
@@ -121,12 +129,9 @@ class Config:
         A copy rather than defaults: the system prompt is the setting people
         care most about, and retyping it for every server is a chore.
         """
-        base = f"Copy of {self.preset.name}"
-        name, n = base, 1
-        while self._named(name):
-            n += 1
-            name = f"{base} ({n})"
-        added = replace(self.preset, name=name)
+        added = replace(
+            self.preset, name=self._free_name(f"Copy of {self.preset.name}")
+        )
         self.presets.append(added)
         self.selected_preset = added.name
         return added
@@ -142,18 +147,32 @@ class Config:
         current.name = name
         self.selected_preset = name
 
-    def delete_preset(self) -> None:
+    def delete_preset(self) -> DeletedPreset:
         """Delete the selected Preset; there must always be one to ask."""
         if len(self.presets) == 1:
             raise ValueError("The last Preset cannot be deleted.")
         index = self.presets.index(self.preset)
-        del self.presets[index]
+        deleted = DeletedPreset(self.presets.pop(index), index)
         self.selected_preset = self.presets[max(index - 1, 0)].name
+        return deleted
+
+    def restore_preset(self, deleted: DeletedPreset) -> None:
+        """Undo a deletion: back where it was, selected, under a free name."""
+        preset = replace(deleted.preset, name=self._free_name(deleted.preset.name))
+        self.presets.insert(min(deleted.index, len(self.presets)), preset)
+        self.selected_preset = preset.name
 
     def select_preset(self, name: str) -> None:
         if not self._named(name):
             raise KeyError(name)
         self.selected_preset = name
+
+    def _free_name(self, base: str) -> str:
+        name, n = base, 1
+        while self._named(name):
+            n += 1
+            name = f"{base} ({n})"
+        return name
 
     def _named(self, name: str) -> Preset | None:
         return next((preset for preset in self.presets if preset.name == name), None)

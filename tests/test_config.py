@@ -314,3 +314,25 @@ def test_a_hand_edited_file_with_repeated_names_keeps_every_preset_reachable(
     assert [preset.name for preset in config.presets] == ["A", "A (2)", "LM Studio"]
     config.select_preset("A (2)")
     assert config.preset.model == "two"
+
+
+def test_a_deleted_preset_comes_back_where_it_was_and_selected():
+    config = Config(
+        presets=[Preset(name="A"), Preset(name="B", api_key="t"), Preset(name="C")],
+        selected_preset="B",
+    )
+    deleted = config.delete_preset()
+    config.restore_preset(deleted)
+    assert [preset.name for preset in config.presets] == ["A", "B", "C"]
+    assert config.preset.name == "B"
+    assert config.preset.api_key == "t"
+
+
+def test_a_restored_preset_whose_name_was_taken_meanwhile_gets_a_free_one():
+    config = Config(presets=[Preset(name="A"), Preset(name="B")], selected_preset="B")
+    deleted = config.delete_preset()
+    config.add_preset()
+    config.rename_preset("B")
+    config.restore_preset(deleted)
+    assert [preset.name for preset in config.presets] == ["A", "B (2)", "B"]
+    assert config.preset.name == "B (2)"

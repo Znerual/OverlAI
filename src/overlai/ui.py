@@ -23,7 +23,14 @@ from .audioagent import (
 from .capture import take_shot
 from .chat import fetch_catalog, stream_reply
 from .clipboard import copy_reply, read_text
-from .config import CONFIG_PATH, Config, Preset, load_config, save_config
+from .config import (
+    CONFIG_PATH,
+    Config,
+    DeletedPreset,
+    Preset,
+    load_config,
+    save_config,
+)
 from .conversation import Conversation
 from .desktop import desktop_prefers_dark, watch_color_scheme
 from .indicator import build_indicator
@@ -1402,15 +1409,42 @@ class SettingsDialog(Adw.PreferencesWindow):
         self._switched()
 
     def _delete_preset(self) -> None:
-        # An edit still pending belongs to the Preset being deleted.
-        if self._apply_pending:
-            GLib.source_remove(self._apply_pending)
-            self._apply_pending = 0
+        """Ask first, then offer an undo: a Preset holds a token and a prompt."""
+        # Written now, so a cancel keeps the edit and an undo restores it.
+        self._flush()
+        name = self.overlay.config.preset.name
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=f"Delete {name}?",
+            body="Its server, token, model and system prompt go with it.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("delete", "Delete")
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def answered(_dialog, response: str) -> None:
+            if response == "delete":
+                self._confirm_delete()
+
+        dialog.connect("response", answered)
+        dialog.present()
+
+    def _confirm_delete(self) -> None:
         try:
-            self.overlay.config.delete_preset()
+            deleted = self.overlay.config.delete_preset()
         except ValueError as error:
             self.add_toast(Adw.Toast(title=str(error)))
             return
+        self._switched()
+        toast = Adw.Toast(title=f"Deleted {deleted.preset.name}", button_label="Undo")
+        toast.connect("button-clicked", lambda _toast: self._undo_delete(deleted))
+        self.add_toast(toast)
+
+    def _undo_delete(self, deleted: DeletedPreset) -> None:
+        self._flush()
+        self.overlay.config.restore_preset(deleted)
         self._switched()
 
     def _on_name_changed(self, *_args) -> None:
