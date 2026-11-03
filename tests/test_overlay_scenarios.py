@@ -11,6 +11,7 @@ import time
 import pytest
 from test_shot import png_bytes
 
+from overlai import settings as settings_module
 from overlai import ui
 from overlai import widgets as w
 from overlai.audioagent import AudioAgentDown, AudioAgentStatus, Listening
@@ -32,13 +33,31 @@ def raven():
     r.Rshutdown()
 
 
+def _unreachable_backend(*_args, **_kwargs):
+    raise ConnectionError("no Backend in tests")
+
+
+def _absent_audioagent(*_args, **_kwargs):
+    return AudioAgentStatus(False, "AudioAgent is not reachable in tests")
+
+
 @pytest.fixture
 def overlay(raven, tmp_path, monkeypatch):
     # A real indicator would pop "listening" notifications on the desktop
     # running the tests.
     monkeypatch.setattr(ui, "build_indicator", lambda *_actions: Indicator(None))
+    # The Overlay and Settings probe AudioAgent and fetch the catalog in
+    # worker threads. Left real, they reach whatever runs on this machine, and
+    # threads still building an httpx client when pytest exits crash it inside
+    # OpenSSL's exit-time cleanup. Tests that need an answer patch over these.
+    for module in (ui, settings_module):
+        monkeypatch.setattr(module, "probe", _absent_audioagent)
+        monkeypatch.setattr(module, "fetch_catalog", _unreachable_backend)
+    before = set(threading.enumerate())
     window = Overlay(None, str(tmp_path / "config.toml"))
     yield window
+    for thread in set(threading.enumerate()) - before:
+        thread.join(timeout=5)
     r.Rwindow_destroy(window.window)
 
 
