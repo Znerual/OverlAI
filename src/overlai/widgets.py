@@ -132,6 +132,10 @@ class Widget:
     def get_tooltip_text(self) -> str:
         return r.Rwidget_get_tooltip(self.id) or ""
 
+    def set_size(self, width: float, height: float) -> None:
+        """A fixed size; -1 leaves that axis to the layout."""
+        r.Rwidget_set_size(self.id, width, height)
+
     def set_min_size(self, width: float, height: float) -> None:
         r.Rwidget_set_min_size(self.id, width, height)
 
@@ -256,6 +260,7 @@ class Button(Widget):
     ):
         super().__init__(r.Rbutton_create(label))
         self._label = label
+        self._disabled: tuple[float, float, float, float] | None = None
         r.Rbutton_set_style(self.id, style if style is not None else r.R_BUTTON_FLAT)
         if on_click is not None:
             self.on_click(on_click)
@@ -272,6 +277,23 @@ class Button(Widget):
     def set_label(self, label: str) -> None:
         self._label = label
         r.Rbutton_set_text(self.id, label)
+        self._colour_children()
+
+    def set_colour(self, role, rgba: tuple[float, float, float, float]) -> None:
+        super().set_colour(role, rgba)
+        if role == r.R_COLOR_TEXT_DISABLED:
+            # Raven reads a disabled button's text colour from the label
+            # inside it, not from the button. Only this role goes down: the
+            # label's own text colour would win over the accent text.
+            self._disabled = rgba
+            self._colour_children()
+
+    def _colour_children(self) -> None:
+        if self._disabled is None:
+            return
+        for index in range(r.Rwidget_get_child_count(self.id)):
+            child = r.Rwidget_get_child(self.id, index)
+            r.Rwidget_set_color(child, r.R_COLOR_TEXT_DISABLED, *self._disabled)
 
     def get_label(self) -> str:
         return self._label

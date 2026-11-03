@@ -143,17 +143,30 @@ class Overlay:
         self.mic_button.set_tooltip_text("Checking for AudioAgent…")
         camera = w.Button("Screenshot", self.capture)
         camera.set_tooltip_text("Take a screenshot as Context (Ctrl+Shift+S)")
-        for button in (gear, self.mic_button, camera):
-            header.add(button, halign=r.R_HALIGN_RIGHT, valign=r.R_VALIGN_CENTER)
+        # The buttons sit on a Panel of their own rather than on the header:
+        # the header is the see-through frame, and text there has whatever
+        # happens to be behind the window as its background (ADR-0008).
+        header_row = w.Box.horizontal(2)
+        for button in (camera, self.mic_button, gear):
+            header_row.add(button, valign=r.R_VALIGN_CENTER)
+        self.header_group = w.Panel(header_row, padding=(3, 3, 3, 3))
+        header.add(
+            self.header_group,
+            halign=r.R_HALIGN_RIGHT,
+            valign=r.R_VALIGN_CENTER,
+            padding=(0, 4, 6, 4),
+        )
+        self.header = header
         self.header_buttons = [gear, self.mic_button, camera]
         root.add(header)
 
         body = w.Box.vertical(14)
         root.add(body, fill=1.0, padding=(16, 6, 16, 16))
 
-        self._panels: list[w.Panel] = []
+        self._panels: list[w.Panel] = [self.header_group]
         self._labels: list[w.Label] = []
         self._hints: list[w.Label] = []
+        self._buttons: list[w.Button] = list(self.header_buttons)
 
         # Shot strip
         self.shot_strip = w.Box.horizontal(8)
@@ -164,6 +177,7 @@ class Overlay:
         self.shot_strip.add(self.shot_label, fill=1.0, valign=r.R_VALIGN_CENTER)
         discard = w.Button("Discard", lambda: self.set_shot(None))
         discard.set_tooltip_text("Discard this screenshot")
+        self._buttons.append(discard)
         self.shot_strip.add(discard, valign=r.R_VALIGN_CENTER)
         body.add(self.shot_strip)
 
@@ -171,6 +185,7 @@ class Overlay:
         self.transcript_label = self._hint("")
         drop_transcript = w.Button("Discard", lambda: self.set_transcript(None))
         drop_transcript.set_tooltip_text("Discard this transcript")
+        self._buttons.append(drop_transcript)
         self.transcript_list = w.Box.vertical(4)
         transcript_scroll = w.Scroll(self.transcript_list)
         transcript_scroll.set_min_size(0, 110)
@@ -185,12 +200,14 @@ class Overlay:
 
         # Context
         self.context_view = w.Editor()
-        self.context_view.set_min_size(0, 96)
+        # Fixed heights, as GTK's were: an editor otherwise asks for every
+        # line it might hold and squeezes the Reply to nothing.
+        self.context_view.set_size(-1, 96)
         body.add(self._panel("Context", self.context_view))
 
         # Question
         self.question_view = w.Editor()
-        self.question_view.set_min_size(0, 64)
+        self.question_view.set_size(-1, 64)
         self.question_view.on_event(self._on_question_event)
         body.add(
             self._panel(
@@ -209,10 +226,9 @@ class Overlay:
         footer_row = w.Box.horizontal(8)
         self.status = w.Label("", wrap=True, selectable=True)
         footer_row.add(self.status, fill=1.0, valign=r.R_VALIGN_CENTER)
-        self.copy_button = w.Button(
-            "Copy", self.copy_last_reply, style=r.R_BUTTON_PRIMARY
-        )
-        self.copy_button.set_sensitive(False)
+        self.copy_button = w.Button("Copy", self.copy_last_reply)
+        self._set_copy_ready(False)
+        self._buttons.append(self.copy_button)
         footer_row.add(self.copy_button, valign=r.R_VALIGN_CENTER)
         footer = w.Panel(footer_row, padding=(12, 4, 10, 4))
         self._panels.append(footer)
@@ -312,6 +328,10 @@ class Overlay:
             label.set_text_colour(color(colours["muted"]))
             label.set_size(max(9, pt_to_px(look.ui_font_size - 2)))
         self.status.set_text_colour(color(colours["muted"]))
+        # The header bar draws the close glyph in its own text colour.
+        self.header.set_colour(r.R_COLOR_TEXT, text)
+        for button in self._buttons:
+            self._paint_button(button)
         text_px = pt_to_px(look.text_font_size)
         self.context_view.set_font_size(text_px)
         self.question_view.set_font_size(text_px)
@@ -319,6 +339,20 @@ class Overlay:
         self.reply_view.set_text_colour(text)
         if self.settings is not None:
             self.settings.apply_appearance(look)
+
+    def _paint_button(self, button: w.Button) -> None:
+        """Give a button the Scheme's colours instead of the look's.
+
+        Raven's glass looks pick their own text colours, which over a
+        see-through window can land dark on dark.
+        """
+        look = self._rendering
+        if look is None:
+            return
+        colours = look.colours
+        button.set_colour(r.R_COLOR_TEXT, color(colours["text"]))
+        button.set_colour(r.R_COLOR_TEXT_DISABLED, color(colours["muted"]))
+        button.set_colour(r.R_COLOR_ACCENT_TEXT, color(colours["on_accent"]))
 
     # --------------------------------------------------------------- lifecycle
 
@@ -390,7 +424,7 @@ class Overlay:
         self.context_view.set_text("")
         self.question_view.set_text("")
         self._set_reply("")
-        self.copy_button.set_sensitive(False)
+        self._set_copy_ready(False)
         self.status.set_text("")
 
     def _on_close_request(self) -> bool:
@@ -759,6 +793,7 @@ class Overlay:
             # The only Speakers worth offering to name are the ones with a
             # voice print and no name on it.
             speaker = w.Button(turn.label)
+            self._paint_button(speaker)
             speaker.set_tooltip_text(f"Name this voice ({turn.label})")
             # The Turn itself, not its label: the label is what identifies a
             # voice print least well, and naming the wrong one is permanent.
@@ -1005,7 +1040,7 @@ class Overlay:
         self._pending_shot = self.shot
         self.set_shot(None)
         self.question_view.set_text("")
-        self.copy_button.set_sensitive(False)
+        self._set_copy_ready(False)
         # Naming the Preset makes a switch mid-Conversation visible.
         preset = self.config.preset
         self.status.set_text(f"Asking {preset.name} · {preset.model_id}…")
@@ -1061,7 +1096,7 @@ class Overlay:
         self._pending_shot = None
         self.conversation.add_assistant(reply, now=time.monotonic())
         self._last_reply = reply
-        self.copy_button.set_sensitive(bool(reply.strip()))
+        self._set_copy_ready(bool(reply.strip()))
         if self._cancelled:
             # Never overwrite the clipboard with a reply the user aborted:
             # what it would replace is usually the Context they started from.
@@ -1083,9 +1118,18 @@ class Overlay:
             self.question_view.set_text(self._pending_question)
         if self.shot is None and self._pending_shot is not None:
             self.set_shot(self._pending_shot)
-        self.copy_button.set_sensitive(bool(self._last_reply.strip()))
+        self._set_copy_ready(bool(self._last_reply.strip()))
         self._append(f"\n[{message}]\n")
         self.status.set_text(message)
+
+    def _set_copy_ready(self, ready: bool) -> None:
+        """Copy is the accent button only while there is a Reply to copy.
+
+        A disabled accent button is a washed-out blue whose label no colour
+        reads well on, in either Scheme; a plain one just looks unavailable.
+        """
+        self.copy_button.set_sensitive(ready)
+        self.copy_button.set_style(r.R_BUTTON_PRIMARY if ready else r.R_BUTTON_DEFAULT)
 
     def copy_last_reply(self) -> None:
         if self._last_reply:

@@ -73,6 +73,8 @@ PALETTES = {
         "label": "#cbd3e3",
         "muted": "#98a2b8",
         "accent": "#8ab4ff",
+        # Text on an accent fill: the light blue needs dark letters.
+        "on_accent": "#0b1a33",
         "error": "#ff8f8f",
     },
     "light": {
@@ -82,6 +84,7 @@ PALETTES = {
         "label": "#3a4150",
         "muted": "#5d6675",
         "accent": "#2f5bd7",
+        "on_accent": "#ffffff",
         "error": "#b3261e",
     },
 }
