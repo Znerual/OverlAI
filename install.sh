@@ -25,9 +25,34 @@ HF_TOKEN_CACHE="${HF_HOME:-$HOME/.cache/huggingface}/token"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$1"; }
 
-# --- 1. Python environment -------------------------------------------------
+# --- 1. Raven ---------------------------------------------------------------
+# The windows are drawn with Raven, a C library that is not on PyPI yet, so it
+# is built here at the commit third_party/raven/COMMIT pins, plus our patches.
+# See third_party/raven/README.md.
+say "Building Raven"
+missing=()
+for tool in git cmake cc; do
+  command -v "$tool" >/dev/null || missing+=("$tool")
+done
+for header in X11/Xlib.h wayland-client.h xkbcommon/xkbcommon.h; do
+  [[ -e "/usr/include/$header" ]] || missing+=("$header")
+done
+if [[ ! -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 && ! -e /usr/lib/libvulkan.so.1 ]] \
+   && ! ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1'; then
+  missing+=("libvulkan.so.1")
+fi
+if (( ${#missing[@]} )); then
+  echo "Raven needs: ${missing[*]}" >&2
+  echo "    sudo apt install build-essential cmake git libx11-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libvulkan1" >&2
+  exit 1
+fi
+"$REPO/third_party/raven/build.sh"
+
+# --- 2. Python environment -------------------------------------------------
 # PyGObject cannot be pip-installed reliably, so the venv borrows it from the
-# system interpreter rather than trying to build it.
+# system interpreter rather than trying to build it. GTK itself is no longer
+# needed: GLib still runs the socket, the screenshot portal and the desktop
+# settings, on a thread of its own.
 say "Creating the virtualenv"
 if ! command -v uv >/dev/null; then
   echo "uv is required: https://docs.astral.sh/uv/" >&2
@@ -37,18 +62,16 @@ fi
 # existing venv, and the installer has to be runnable after every update.
 uv venv --clear --python /usr/bin/python3 --system-site-packages "$REPO/.venv"
 uv pip install --quiet --python "$REPO/.venv/bin/python" -e "$REPO"
-"$REPO/.venv/bin/python" - <<'PROBE' || { echo "Missing GTK4/libadwaita Python bindings: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" >&2; exit 1; }
-import sys
+"$REPO/.venv/bin/python" - <<'PROBE' || { echo "Missing GObject bindings: sudo apt install python3-gi gir1.2-xdp-1.0 gir1.2-gdkpixbuf-2.0" >&2; exit 1; }
 import gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Gtk
-# load_from_string, used to restyle on every appearance change, is 4.12+.
-if (Gtk.get_major_version(), Gtk.get_minor_version()) < (4, 12):
-    sys.exit("GTK 4.12 or newer is required")
+gi.require_version("Xdp", "1.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gio, GLib, Xdp, GdkPixbuf
 PROBE
+"$REPO/.venv/bin/python" -c 'import overlai.rv' \
+  || { echo "Raven was built but does not load; see the error above" >&2; exit 1; }
 
-# --- 2. Config file --------------------------------------------------------
+# --- 3. Config file --------------------------------------------------------
 mkdir -p "$CONFIG_DIR"
 if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
   say "Writing $CONFIG_DIR/config.toml"
@@ -71,7 +94,7 @@ else
   say "Keeping the existing $CONFIG_DIR/config.toml"
 fi
 
-# --- 3. systemd user service ----------------------------------------------
+# --- 4. systemd user service ----------------------------------------------
 say "Installing the systemd user service"
 mkdir -p "$UNIT_DIR"
 REPO="$REPO" python3 -c '
@@ -81,7 +104,7 @@ sys.stdout.write(open(sys.argv[1]).read().replace("__REPO__", os.environ["REPO"]
 systemctl --user daemon-reload
 systemctl --user enable --now overlai.service
 
-# --- 4. Hotkey -------------------------------------------------------------
+# --- 5. Hotkey -------------------------------------------------------------
 # Super+A is GNOME's application grid; it cannot be shared, so we take it and
 # stash the old value for uninstall.sh. See docs/adr/0004.
 say "Binding $BINDING, $CAPTURE_BINDING and $LISTEN_BINDING"
@@ -119,7 +142,7 @@ register_binding "$CAPTURE_KEY_PATH" 'OverlAI screenshot' \
 register_binding "$LISTEN_KEY_PATH" 'OverlAI listen' \
   "'$REPO/.venv/bin/overlai' listen" "$LISTEN_BINDING"
 
-# --- 5. AudioAgent (optional) ---------------------------------------------
+# --- 6. AudioAgent (optional) ---------------------------------------------
 # Transcripts come from AudioAgent, which needs a CUDA GPU, a Hugging Face
 # token with the pyannote terms accepted, and multi-gigabyte model downloads.
 # Every prerequisite is checked before anything is written, so a machine that
@@ -231,15 +254,15 @@ else
   say "Skipping AudioAgent (not a terminal; set OVERLAI_WITH_AUDIO=yes to install)"
 fi
 
-# A tray icon needs both a watcher on the session bus and this typelib. Without
-# it OverlAI falls back to notifications, which always work.
-if ! python3 -c 'import gi; gi.require_version("AyatanaAppIndicator3", "0.1")' 2>/dev/null; then
+# The tray icon and its menu need both a watcher on the session bus and this
+# typelib. Without them OverlAI falls back to notifications, which always work.
+if ! python3 -c 'import gi; gi.require_version("Dbusmenu", "0.4")' 2>/dev/null; then
   say "No tray support: listening will be announced with notifications instead"
-  echo "    For a tray icon: sudo apt install gir1.2-ayatanaappindicator3-0.1"
+  echo "    For a tray icon with a menu: sudo apt install gir1.2-dbusmenu-glib-0.4"
   echo "    and enable an AppIndicator GNOME Shell extension."
 fi
 
-# --- 6. Verify -------------------------------------------------------------
+# --- 7. Verify -------------------------------------------------------------
 say "Checking the backend"
 "$REPO/.venv/bin/overlai" check || true
 

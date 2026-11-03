@@ -1,45 +1,34 @@
 """Clipboard traffic in both directions.
 
 See docs/adr/0002-dual-format-clipboard.md. Note that Wayland's clipboard is
-owner-based: what we copy stays available only while the Daemon lives.
+owner-based: what we copy stays available only while the Daemon lives. Both
+directions also need the Overlay to hold the keyboard: the compositor offers
+the clipboard, and accepts a new one, only from the focused window.
+
+Raven's own clipboard is text only; ``Rclipboard_set_html`` is our patch to it
+(third_party/raven/patches).
 """
 
-from collections.abc import Callable
-
-import gi
-
-gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, GObject
-
 from .richtext import markdown_to_html
+from .rv import r
 
 
-def copy_reply(clipboard: Gdk.Clipboard, markdown: str) -> None:
+def copy_reply(markdown: str) -> None:
     """Offer a Reply as both rich HTML and the raw Markdown behind it.
 
     Word, LibreOffice and Slack take the HTML and render real formatting;
     editors and terminals take the plain text and get the Markdown verbatim.
     """
-    html = markdown_to_html(markdown)
-    rich = Gdk.ContentProvider.new_for_bytes(
-        "text/html", GLib.Bytes.new(html.encode("utf-8"))
-    )
-    plain = Gdk.ContentProvider.new_for_value(GObject.Value(str, markdown))
-    clipboard.set_content(Gdk.ContentProvider.new_union([rich, plain]))
+    r.Rclipboard_set_html(markdown, markdown_to_html(markdown))
 
 
-def read_text(clipboard: Gdk.Clipboard, on_text: Callable[[str], None]) -> None:
-    """Read the clipboard as text, reporting "" for anything unreadable.
+def read_text() -> str:
+    """The clipboard as text, "" for anything unreadable.
 
     Images and empty clipboards are not errors here: the caller simply keeps
     whatever the Context field already held.
     """
-
-    def finished(source: Gdk.Clipboard, result) -> None:
-        try:
-            text = source.read_text_finish(result)
-        except GLib.Error:
-            text = ""
-        on_text(text or "")
-
-    clipboard.read_text_async(None, finished)
+    try:
+        return r.Rclipboard_get_text() or ""
+    except Exception:
+        return ""

@@ -1,27 +1,22 @@
 """Scenario tests for the Overlay's turn bookkeeping.
 
-The GTK layer is deliberately thin, but these particular behaviours are ones a
-review found broken by inspection and they are cheap to pin down. They need a
-display, so they skip where there isn't one.
+These particular behaviours are ones a review found broken by inspection and
+they are cheap to pin down. Raven runs headless here (no window system, no
+GPU), so they need no display.
 """
 
 import threading
 import time
 
 import pytest
-
-gi = pytest.importorskip("gi")
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk
-
-if not Gtk.init_check():
-    pytest.skip("no display available", allow_module_level=True)
-
 from test_shot import png_bytes
 
 from overlai import ui
+from overlai import widgets as w
 from overlai.audioagent import AudioAgentDown, AudioAgentStatus, Listening
+from overlai.indicator import Indicator
 from overlai.models import ModelInfo
+from overlai.rv import r, start
 from overlai.shot import Shot
 from overlai.transcript import Transcript
 from overlai.ui import Overlay
@@ -30,21 +25,32 @@ VISION = {"seeing": ModelInfo("seeing", [], True, frozenset({""}))}
 TEXT_ONLY = {"blind": ModelInfo("blind", [], False, frozenset({""}))}
 
 
+@pytest.fixture(scope="session")
+def raven():
+    start(headless=True)
+    yield
+    r.Rshutdown()
+
+
 @pytest.fixture
-def overlay(tmp_path):
-    app = Gtk.Application(
-        application_id="dev.overlai.Tests", flags=Gio.ApplicationFlags.NON_UNIQUE
-    )
-    window = Overlay(app, str(tmp_path / "config.toml"))
+def overlay(raven, tmp_path, monkeypatch):
+    # A real indicator would pop "listening" notifications on the desktop
+    # running the tests.
+    monkeypatch.setattr(ui, "build_indicator", lambda *_actions: Indicator(None))
+    window = Overlay(None, str(tmp_path / "config.toml"))
     yield window
-    window.destroy()
+    r.Rwindow_destroy(window.window)
+
+
+def pump() -> None:
+    """Run what worker threads handed to the UI thread."""
+    r.Rdraw_frame()
 
 
 def wait_for(condition, *, seconds: float = 2.0) -> None:
-    context = GLib.MainContext.default()
     deadline = time.monotonic() + seconds
     while not condition() and time.monotonic() < deadline:
-        context.iteration(False)
+        pump()
         time.sleep(0.005)
     assert condition()
 
@@ -126,9 +132,7 @@ def test_a_late_catalog_for_the_previous_preset_is_dropped(overlay, monkeypatch)
 
     release.set()
     wait_for(lambda: delivered == ["new", "old"])
-    context = GLib.MainContext.default()
-    while context.iteration(False):
-        pass
+    pump()
     assert overlay.catalog == TEXT_ONLY
 
 
@@ -140,7 +144,7 @@ def test_a_question_goes_to_the_selected_preset_and_says_so(overlay, monkeypatch
     chosen = overlay.config.add_preset()
     overlay.config.rename_preset("Workstation")
     chosen.model, chosen.quant = "gemma", "q4"
-    overlay.question_view.get_buffer().set_text("hello?")
+    overlay.question_view.set_text("hello?")
 
     overlay.ask()
     assert overlay.status.get_text() == "Asking Workstation · gemma@q4…"
@@ -198,15 +202,13 @@ def test_a_reply_for_the_current_turn_is_kept(overlay):
 def test_a_failed_turn_hands_back_the_question_and_the_shot(overlay):
     shot = a_shot()
     overlay.set_shot(shot)
-    overlay.question_view.get_buffer().set_text("why does this fail?")
+    overlay.question_view.set_text("why does this fail?")
     overlay._begin_turn("why does this fail?")
 
     overlay._fail("Token rejected", overlay._turn_id)
 
     assert overlay.shot is shot
-    buffer = overlay.question_view.get_buffer()
-    text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
-    assert text == "why does this fail?"
+    assert overlay.question_view.get_text() == "why does this fail?"
 
 
 def test_capture_is_refused_while_a_reply_is_streaming(overlay):
@@ -230,7 +232,8 @@ def test_a_capture_that_cannot_start_gives_the_window_back(overlay, monkeypatch)
     monkeypatch.setattr(ui, "take_shot", explode)
     overlay.capture()
 
-    assert not overlay._capturing
+    # The failure comes back from the GLib thread like any portal answer.
+    wait_for(lambda: not overlay._capturing)
     assert "no desktop portal" in overlay.status.get_text()
 
 
@@ -273,23 +276,20 @@ def test_clearing_the_overlay_drops_the_transcript(overlay):
 
 def test_an_unresolved_speaker_is_offered_for_naming(overlay):
     overlay.set_transcript(a_transcript(speaker="SPEAKER_03"))
-    row = overlay.transcript_list.get_first_child().get_child()
-    speaker = row.get_first_child().get_next_sibling()
-    assert isinstance(speaker, Gtk.Button)
+    [speaker] = overlay.speaker_widgets()
+    assert isinstance(speaker, w.Button)
 
 
 def test_a_named_speaker_is_not_offered_for_naming(overlay):
     overlay.set_transcript(a_transcript(speaker="Laurenz"))
-    row = overlay.transcript_list.get_first_child().get_child()
-    speaker = row.get_first_child().get_next_sibling()
-    assert isinstance(speaker, Gtk.Label)
+    [speaker] = overlay.speaker_widgets()
+    assert isinstance(speaker, w.Label)
 
 
 def test_a_speaker_with_no_voice_print_is_not_offered_for_naming(overlay):
     overlay.set_transcript(a_transcript(speaker="Unknown", centroid=None))
-    row = overlay.transcript_list.get_first_child().get_child()
-    speaker = row.get_first_child().get_next_sibling()
-    assert isinstance(speaker, Gtk.Label)
+    [speaker] = overlay.speaker_widgets()
+    assert isinstance(speaker, w.Label)
 
 
 def test_a_transcript_is_sent_with_the_first_question(overlay, monkeypatch):
@@ -298,7 +298,7 @@ def test_a_transcript_is_sent_with_the_first_question(overlay, monkeypatch):
         ui, "stream_reply", lambda *a, **k: sent.setdefault("messages", a[1]) or ""
     )
     overlay.set_transcript(a_transcript())
-    overlay.question_view.get_buffer().set_text("what did they say?")
+    overlay.question_view.set_text("what did they say?")
 
     overlay.ask()
     for _ in range(200):
@@ -352,8 +352,7 @@ def test_a_listen_that_cannot_start_gives_the_window_back(overlay, monkeypatch):
         if not overlay._listening:
             break
         time.sleep(0.01)
-        while GLib.main_context_default().pending():
-            GLib.main_context_default().iteration(False)
+        pump()
 
     assert not overlay._listening
     assert "not reachable" in overlay.status.get_text()
@@ -389,8 +388,7 @@ def test_stopping_while_the_listen_is_still_starting_does_not_orphan_it(
         if stopped:
             break
         time.sleep(0.01)
-        while GLib.main_context_default().pending():
-            GLib.main_context_default().iteration(False)
+        pump()
 
     assert stopped == ["abc123"], "the orphaned Listen was never stopped"
 
@@ -484,3 +482,54 @@ def test_shutting_down_ends_an_open_listen(overlay, monkeypatch):
 
     assert stopped == ["abc123"]
     assert not overlay._listening
+
+
+# ---------- raven port ----------
+
+
+def test_the_glass_style_is_chosen_in_settings_and_kept(overlay):
+    from overlai.config import load_config
+    from overlai.theme import GLASS_STYLES
+
+    overlay.open_settings()
+    settings = overlay.settings
+    settings.glass_style_combo.set_selected(list(GLASS_STYLES).index("tinted"))
+    settings.apply()
+
+    assert overlay.config.glass_style == "tinted"
+    assert load_config(overlay.config_path).glass_style == "tinted"
+
+
+def test_a_copied_reply_lands_on_the_clipboard(overlay):
+    overlay._begin_turn("question")
+    overlay._finish("**bold** answer", overlay._turn_id)
+
+    # Headless Raven keeps the clipboard in-process, as text: the HTML half
+    # is the window system's business (checked by hand with wl-paste).
+    assert r.Rclipboard_get_text() == "**bold** answer"
+    assert overlay.status.get_text() == "Copied to clipboard."
+
+
+def test_our_own_reply_does_not_come_back_as_context(overlay):
+    overlay._begin_turn("question")
+    overlay._finish("the model's answer", overlay._turn_id)
+    overlay.context_view.set_text("what the user pasted")
+
+    overlay._apply_clipboard()
+
+    assert overlay.context_view.get_text() == "what the user pasted"
+
+
+def test_deleting_a_preset_offers_an_undo(overlay):
+    overlay.config.add_preset()
+    overlay.config.rename_preset("Second")
+    overlay.open_settings()
+    settings = overlay.settings
+
+    settings._confirm_delete()
+    assert [p.name for p in overlay.config.presets] == ["LM Studio"]
+    assert settings.toast.get_visible()
+
+    settings.toast_button.click()
+    assert [p.name for p in overlay.config.presets] == ["LM Studio", "Second"]
+    assert not settings.toast.get_visible()

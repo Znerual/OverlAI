@@ -2,9 +2,6 @@
 
 from collections.abc import Callable
 
-import gi
-
-gi.require_version("Gtk", "4.0")
 from gi.repository import Gio
 
 from .theme import TEXT_FONT_RANGE, UI_FONT_RANGE

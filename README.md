@@ -15,8 +15,15 @@ seconds before you asked for it. Or all three at once.
 ./install.sh
 ```
 
-That creates the venv, installs the systemd user service, binds Super+A, and
-offers to install [AudioAgent](#transcripts), which supplies transcripts.
+That builds [Raven](third_party/raven/README.md), the GUI library the windows
+are drawn with, creates the venv, installs the systemd user service, binds
+Super+A, and offers to install [AudioAgent](#transcripts), which supplies
+transcripts. Building Raven needs a C compiler and a few headers:
+
+```bash
+sudo apt install build-essential cmake git libx11-dev libwayland-dev \
+  libxkbcommon-dev libdecor-0-dev libvulkan1 python3-gi gir1.2-xdp-1.0
+```
 It reads `$LM_STUDIO_API_KEY` from your environment once and copies it into
 the first Preset in `~/.config/overlai/config.toml`; after that the variable is
 never read again, so it cannot leak to another Preset's Backend.
@@ -105,8 +112,10 @@ Two things worth knowing before you turn it on:
 - **Your microphone is open from login**, and the last thirty seconds of
   everything said near the machine is always in memory. That is what lets a
   transcript reach backwards. Nothing is transcribed or written until you ask.
-  A tray icon or a notification shows whenever a Listen is running — state
-  only, with no menu: a tray menu would need GTK3, and this is a GTK4 process.
+  A tray icon shows the state at all times, and its menu shows the Overlay,
+  takes a screenshot, starts or stops a Listen, opens settings and quits.
+  Without an AppIndicator extension, notifications say when a Listen is
+  running instead.
 - OverlAI needs AudioAgent to be **running on the same machine** — it can only
   hear what that machine hears. Without it, the microphone button is hidden and
   nothing else changes.
@@ -172,9 +181,11 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 .venv/bin/python -m pytest          # the pure logic: prompts, streaming, config, clipboard formats
 ```
 
-The GTK layer (`ui.py`, `daemon.py`, `clipboard.py`) is deliberately thin and
-untested; everything worth testing lives behind it. Start with
-[CONTEXT.md](CONTEXT.md) for the vocabulary and `docs/adr/` for the four
+The windows are drawn with [Raven](https://github.com/oscar-soirey/Raven), built
+by `install.sh` from a pinned commit (`third_party/raven/build.sh` rebuilds it;
+see [ADR-0012](docs/adr/0012-raven-draws-every-window.md)). Raven runs
+headless in the tests, so the Overlay's scenarios run without a display. Start with
+[CONTEXT.md](CONTEXT.md) for the vocabulary and `docs/adr/` for the
 decisions that would otherwise look arbitrary.
 
 ## Not included

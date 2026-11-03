@@ -25,6 +25,12 @@ the slider means "how glassy" in both Schemes but bottoms out sooner in light.
 
 ## Consequences
 
+Since [ADR-0012](0012-raven-draws-every-window.md) the Panels are Raven glass
+(frosted by default) rather than CSS colours. The glass tints and rims what
+shows through, but GNOME still offers no blur, so the opacity split below
+still applies.
+
+
 There are two opacity values in play, derived from one setting. A future
 reader finding the slider not reaching what it says in light mode should look
 here rather than "fixing" the clamp. If a blur extension is ever assumed, this

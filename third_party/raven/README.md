@@ -1,0 +1,29 @@
+# Raven
+
+OverlAI draws its windows with [Raven](https://github.com/oscar-soirey/Raven),
+a C GUI library with a Vulkan renderer and a generated Python binding.
+
+Raven is not on PyPI and its API changes daily, so OverlAI builds it itself:
+
+- `COMMIT` is the upstream commit OverlAI is pinned to.
+- `patches/` are applied on top of it, in order, with `git am`.
+- `build.sh` clones, patches and builds it, and leaves `libraven.so*` and
+  `raven.py` in `build/raven/`, where `overlai.rv` looks for them
+  (`$OVERLAI_RAVEN_DIR` overrides the location).
+
+`install.sh` runs `build.sh`. To build by hand: `third_party/raven/build.sh`.
+
+## Patches
+
+- `0001-Rclipboard_set_html` adds `Rclipboard_set_html(text, html)`, which
+  offers one content as both `text/html` and plain text (Wayland and X11).
+  Raven's own clipboard is text only, and OverlAI's Copy depends on both
+  formats: see `docs/adr/0002-dual-format-clipboard.md`. Worth sending
+  upstream, after which this patch goes away.
+
+## Moving the pin
+
+Update `COMMIT`, run `build.sh`, and fix any patch that no longer applies
+(`git am` stops on it in `build/raven-src`; regenerate it there with
+`git format-patch`). Run the tests: they use Raven headless, so they need no
+display.

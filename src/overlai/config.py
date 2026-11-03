@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from .audioagent import DEFAULT_ENDPOINT, MAX_PREROLL_SECONDS
 from .prompt import DEFAULT_SYSTEM_PROMPT
-from .theme import Appearance
+from .theme import DEFAULT_GLASS_STYLE, Appearance
 
 API_KEY_ENV = "LM_STUDIO_API_KEY"
 
@@ -108,6 +108,7 @@ class Config:
     # Appearance: how the Overlay looks, changing nothing about what is sent.
     scheme: str = "system"
     glass: float = 0.80
+    glass_style: str = DEFAULT_GLASS_STYLE
     ui_font_size: int = 11
     text_font_size: int = 13
 
@@ -182,6 +183,7 @@ class Config:
         return Appearance(
             scheme=self.scheme,
             glass=self.glass,
+            glass_style=self.glass_style,
             ui_font_size=self.ui_font_size,
             text_font_size=self.text_font_size,
         )

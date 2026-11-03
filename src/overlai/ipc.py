@@ -83,6 +83,10 @@ class PressFilter:
 
 
 def socket_path() -> str:
+    # A second Daemon beside the installed one, for trying a branch out.
+    explicit = os.environ.get("OVERLAI_SOCKET")
+    if explicit:
+        return explicit
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     if runtime_dir and os.path.isdir(runtime_dir):
         return os.path.join(runtime_dir, "overlai.sock")

@@ -1,85 +1,34 @@
-"""The resident Daemon: owns the Overlay, listens for the Client."""
+"""The resident Daemon: owns the Overlay, listens for the Client.
+
+Two threads. The main thread runs Raven and owns every window. The GLib
+thread owns the Client's socket, Unix signals and everything else that needs
+a GLib main loop; it hands presses to the UI thread and never touches a
+widget itself.
+"""
 
 import os
 import signal
 import time
 from contextlib import suppress
 
-import gi
-
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Gio, GLib
 
 from . import ipc
 from .config import CONFIG_PATH
-from .ui import Overlay
+from .glib_thread import GLibThread
+from .rv import r, start, ui_call
 
-APP_ID = "dev.overlai.OverlAI"
 
+class SocketServer:
+    """The Client's socket. Lives on the GLib thread."""
 
-class OverlaiDaemon(Gtk.Application):
-    def __init__(self, config_path: str = CONFIG_PATH):
-        super().__init__(
-            application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE
-        )
-        self.config_path = config_path
-        self.overlay: Overlay | None = None
+    def __init__(self, overlay):
+        self.overlay = overlay
         self._service: Gio.SocketService | None = None
         self._readers: set[Gio.DataInputStream] = set()
         self._presses = ipc.PressFilter()
 
-    def do_activate(self) -> None:
-        if self.overlay is not None:
-            return
-        # Without this libadwaita's stylesheet is never installed, and the
-        # settings window loses the boxed-list styling it exists for.
-        Adw.init()
-        # Built once and kept hidden, so a Hotkey press costs nothing but a
-        # window map. The Daemon outlives every Show/Close cycle.
-        self.overlay = Overlay(self, self.config_path)
-        # Constructing the Overlay does no I/O; the catalog that backs the
-        # vision guard, and whether a Listen can be offered at all, are both
-        # learned once the Daemon is actually up.
-        self.overlay.refresh_catalog()
-        self.overlay.refresh_audio_status()
-        self.hold()
-        self._listen()
-        self._handle_signals()
-
-    def _handle_signals(self) -> None:
-        """Quit on SIGTERM and SIGINT.
-
-        GApplication's own handling calls release(), which our hold() cancels
-        out: without this the daemon ignores SIGTERM entirely and every
-        `systemctl stop` waits for the SIGKILL timeout.
-        """
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, self._on_signal)
-
-    def _on_signal(self) -> bool:
-        self.quit()
-        return GLib.SOURCE_REMOVE
-
-    def do_shutdown(self) -> None:
-        # Withdraw the indicator: a lingering "listening" toast or tray icon
-        # would outlive the process that meant it.
-        if self.overlay is not None:
-            # Order matters: end the Listen while the indicator is still up,
-            # so there is never a moment of recording with nothing on screen.
-            self.overlay.abandon_listen()
-            self.overlay.close_indicator()
-        # Leave no socket behind to be mistaken for a live daemon.
-        if self._service is not None:
-            self._service.stop()
-            self._service.close()
-        path = ipc.socket_path()
-        if os.path.exists(path):
-            with suppress(OSError):
-                os.unlink(path)
-        Gtk.Application.do_shutdown(self)
-
-    def _listen(self) -> None:
+    def listen(self) -> None:
         ipc.clear_stale_socket()
         path = ipc.socket_path()
         service = Gio.SocketService.new()
@@ -98,10 +47,19 @@ class OverlaiDaemon(Gtk.Application):
         service.start()
         self._service = service
 
+    def stop(self) -> None:
+        # Leave no socket behind to be mistaken for a live daemon.
+        if self._service is not None:
+            self._service.stop()
+            self._service.close()
+        path = ipc.socket_path()
+        if os.path.exists(path):
+            with suppress(OSError):
+                os.unlink(path)
+
     def _on_incoming(self, _service, connection: Gio.SocketConnection, _source) -> bool:
-        # Read asynchronously: a blocking read here would freeze the Overlay
-        # and every later Hotkey press for any client that connects without
-        # sending a line.
+        # Read asynchronously: a blocking read here would stall every later
+        # Hotkey press for any client that connects without sending a line.
         reader = Gio.DataInputStream.new(connection.get_input_stream())
         self._readers.add(reader)
         reader.read_line_async(GLib.PRIORITY_DEFAULT, None, self._on_line, connection)
@@ -119,9 +77,6 @@ class OverlaiDaemon(Gtk.Application):
             connection.get_output_stream().write_all(f"{reply}\n".encode(), None)
 
     def _dispatch(self, line: str) -> str:
-        overlay = self.overlay
-        if overlay is None:
-            return "not ready"
         request = ipc.parse_request(line)
         refusal = self._presses.refusal(request, time.monotonic())
         if refusal is not None:
@@ -129,24 +84,72 @@ class OverlaiDaemon(Gtk.Application):
         command = request.command
         if command == "ping":
             return "pong"
-        if command == "toggle":
-            overlay.toggle()
-        elif command == "show":
-            overlay.show_overlay()
-        elif command == "hide":
-            overlay.set_visible(False)
-        elif command == "capture":
-            overlay.capture_and_show()
-        elif command == "listen":
-            overlay.listen_and_show()
-        else:
+        overlay = self.overlay
+        actions = {
+            "toggle": overlay.toggle,
+            "show": overlay.show_overlay,
+            "hide": lambda: overlay.set_visible(False),
+            "capture": overlay.capture_and_show,
+            "listen": overlay.listen_and_show,
+        }
+        action = actions.get(command)
+        if action is None:
             return f"unknown command: {command}"
+        # Acted on by the UI thread at its next frame; the Client only needs
+        # to know the press was accepted.
+        ui_call(action)
         self._presses.settle(command, time.monotonic())
         return "ok"
+
+
+def _quit_on_signals() -> None:
+    """On the GLib thread: quit on SIGTERM and SIGINT.
+
+    Without this every `systemctl stop` waits for the SIGKILL timeout, and the
+    shutdown below — which ends an open Listen — never runs.
+    """
+
+    def on_signal() -> bool:
+        r.Rquit(0)
+        return GLib.SOURCE_REMOVE
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, on_signal)
 
 
 def run(config_path: str = CONFIG_PATH) -> int:
     if ipc.daemon_is_running():
         print("overlai: a daemon is already running")
         return 1
-    return OverlaiDaemon(config_path).run([])
+
+    from .ui import Overlay
+
+    start()
+    glib = GLibThread()
+    glib.start()
+    # Built once and kept hidden, so a Hotkey press costs nothing but a
+    # window map. The Daemon outlives every Show/Close cycle.
+    overlay = Overlay(glib, config_path)
+    server = SocketServer(overlay)
+    glib.call_and_wait(server.listen)
+    glib.call_and_wait(_quit_on_signals)
+    # Constructing the Overlay does no I/O; the catalog that backs the vision
+    # guard, and whether a Listen can be offered at all, are both learned
+    # once the Daemon is actually up.
+    overlay.refresh_catalog()
+    overlay.refresh_audio_status()
+    glib.call(overlay.start_indicator)
+
+    try:
+        while r.Rwait_frame(-1.0):
+            pass
+    finally:
+        # Order matters: end the Listen while the indicator is still up, so
+        # there is never a moment of recording with nothing on screen.
+        overlay.abandon_listen()
+        overlay.close_indicator()
+        with suppress(Exception):
+            glib.call_and_wait(server.stop)
+        glib.stop()
+        r.Rshutdown()
+    return 0

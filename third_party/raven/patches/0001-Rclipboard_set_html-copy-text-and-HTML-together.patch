@@ -1,0 +1,457 @@
+From 05d1b9f0192fc3f5dbabd29e00987645bbf920ab Mon Sep 17 00:00:00 2001
+From: Laurenz Ruzicka <Laurenz.Ruzicka@ait.ac.at>
+Date: Tue, 3 Nov 2026 16:18:53 +0100
+Subject: [PATCH] Rclipboard_set_html: copy text and HTML together
+
+Programs that paste formatting (word processors, chat, mail) take the
+text/html flavour; editors and terminals take the plain text. Implemented
+on Wayland and X11; elsewhere it falls back to Rclipboard_set_text.
+---
+ bindings/bun/src/raven.ts                | 12 ++++++++++
+ bindings/cpp/raven.hpp                   |  7 ++++++
+ bindings/csharp/Raven.cs                 | 10 ++++++++
+ bindings/go/raven/raven.go               | 12 ++++++++++
+ bindings/java/src/main/java/raven/R.java | 21 +++++++++++++++++
+ bindings/luajit/raven.lua                |  1 +
+ bindings/odin/raven/raven.odin           |  6 +++++
+ bindings/python/raven.py                 | 13 ++++++++++
+ bindings/rust/src/sys.rs                 |  6 +++++
+ bindings/zig/raven.zig                   |  6 +++++
+ include/raven/raven_core.h               |  9 +++++++
+ src/core/context.c                       |  9 +++++++
+ src/platform/platform.h                  |  2 ++
+ src/platform/wayland/wayland_platform.c  | 23 +++++++++++++++---
+ src/platform/x11/x11_platform.c          | 30 ++++++++++++++++++------
+ 15 files changed, 157 insertions(+), 10 deletions(-)
+
+diff --git a/bindings/bun/src/raven.ts b/bindings/bun/src/raven.ts
+index 9669fa4..ec0fb78 100644
+--- a/bindings/bun/src/raven.ts
++++ b/bindings/bun/src/raven.ts
+@@ -195,6 +195,7 @@ const _symbols = {
+ 	Raction_is_builtin: { args: ["ptr"], returns: "i32" },
+ 	Ropen_url: { args: ["ptr"], returns: "i32" },
+ 	Rclipboard_set_text: { args: ["ptr"], returns: "void" },
++	Rclipboard_set_html: { args: ["ptr", "ptr"], returns: "void" },
+ 	Rclipboard_get_text: { args: [], returns: "cstring" },
+ 	Rerror_get_last: { args: ["ptr", "ptr"], returns: "i32" },
+ 	Rerror_to_string: { args: ["i32"], returns: "cstring" },
+@@ -5896,6 +5897,17 @@ export function Rclipboard_set_text(text: string | null): void {
+ 	_lib.Rclipboard_set_text(_s(text));
+ }
+ 
++/**
++ * Copies one content in two formats: `html` for the programs that
++ * paste formatting (word processors, chat, mail) and `text` for the
++ * others (editors, terminals). Each program takes the format it prefers.
++ * Where the window system has no clipboard formats (Win32 and macOS for
++ * now), or `html` is NULL, it is Rclipboard_set_text(text).
++ */
++export function Rclipboard_set_html(text: string | null, html: string | null): void {
++	_lib.Rclipboard_set_html(_s(text), _s(html));
++}
++
+ /** Returns: The clipboard text, or "" when empty. Valid until the next call. */
+ export function Rclipboard_get_text(): string | null {
+ 	return _lib.Rclipboard_get_text();
+diff --git a/bindings/cpp/raven.hpp b/bindings/cpp/raven.hpp
+index 2b55fe7..d74a9b3 100644
+--- a/bindings/cpp/raven.hpp
++++ b/bindings/cpp/raven.hpp
+@@ -2465,6 +2465,13 @@ inline int open_url(const char* url) { return Ropen_url(url); }
+ 
+ inline void clipboard_set_text(const char* text) { Rclipboard_set_text(text); }
+ 
++/// Copies one content in two formats: `html` for the programs that
++/// paste formatting (word processors, chat, mail) and `text` for the
++/// others (editors, terminals). Each program takes the format it prefers.
++/// Where the window system has no clipboard formats (Win32 and macOS for
++/// now), or `html` is NULL, it is Rclipboard_set_text(text).
++inline void clipboard_set_html(const char* text, const char* html) { Rclipboard_set_html(text, html); }
++
+ /// Returns: The clipboard text, or "" when empty. Valid until the next call.
+ inline const char* clipboard_get_text() { return Rclipboard_get_text(); }
+ 
+diff --git a/bindings/csharp/Raven.cs b/bindings/csharp/Raven.cs
+index cf79b47..8679404 100644
+--- a/bindings/csharp/Raven.cs
++++ b/bindings/csharp/Raven.cs
+@@ -2993,6 +2993,16 @@ namespace Raven
+         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+         public static extern void Rclipboard_set_text([MarshalAs(Utf8.Str)] string text);
+ 
++        /// <summary>
++        /// Copies one content in two formats: `html` for the programs that
++        /// paste formatting (word processors, chat, mail) and `text` for the
++        /// others (editors, terminals). Each program takes the format it prefers.
++        /// Where the window system has no clipboard formats (Win32 and macOS for
++        /// now), or `html` is NULL, it is Rclipboard_set_text(text).
++        /// </summary>
++        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
++        public static extern void Rclipboard_set_html([MarshalAs(Utf8.Str)] string text, [MarshalAs(Utf8.Str)] string html);
++
+         /// <summary>
+         /// Returns: The clipboard text, or "" when empty. Valid until the next call.
+         /// </summary>
+diff --git a/bindings/go/raven/raven.go b/bindings/go/raven/raven.go
+index 21c71ec..f2dab9f 100644
+--- a/bindings/go/raven/raven.go
++++ b/bindings/go/raven/raven.go
+@@ -1156,6 +1156,18 @@ func ClipboardSetText(text string) {
+ 	C.Rclipboard_set_text(text_)
+ }
+ 
++// ClipboardSetHtml: Copies one content in two formats: `html` for the programs that paste formatting (word
++// processors, chat, mail) and `text` for the others (editors, terminals). Each program takes the format it
++// prefers. Where the window system has no clipboard formats (Win32 and macOS for now), or `html` is NULL, it
++// is Rclipboard_set_text(text).
++func ClipboardSetHtml(text string, html string) {
++	text_ := C.CString(text)
++	defer C.free(unsafe.Pointer(text_))
++	html_ := C.CString(html)
++	defer C.free(unsafe.Pointer(html_))
++	C.Rclipboard_set_html(text_, html_)
++}
++
+ // ClipboardGetText: Returns: The clipboard text, or "" when empty. Valid until the next call.
+ func ClipboardGetText() string {
+ 	return C.GoString(C.Rclipboard_get_text())
+diff --git a/bindings/java/src/main/java/raven/R.java b/bindings/java/src/main/java/raven/R.java
+index 9586df6..3873039 100644
+--- a/bindings/java/src/main/java/raven/R.java
++++ b/bindings/java/src/main/java/raven/R.java
+@@ -5425,6 +5425,27 @@ public final class R {
+         }
+     }
+ 
++    private static MethodHandle Rclipboard_set_html$;
++
++    /**
++     * Copies one content in two formats: `html` for the programs that
++     * paste formatting (word processors, chat, mail) and `text` for the
++     * others (editors, terminals). Each program takes the format it prefers.
++     * Where the window system has no clipboard formats (Win32 and macOS for
++     * now), or `html` is NULL, it is Rclipboard_set_text(text).
++     */
++    public static void Rclipboard_set_html(String text, String html) {
++        MethodHandle $h = Rclipboard_set_html$;
++        if ($h == null) Rclipboard_set_html$ = $h = find("Rclipboard_set_html", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
++        try (Arena $a = Arena.ofConfined()) {
++            MemorySegment text$ = text == null ? MemorySegment.NULL : utf8($a, text);
++            MemorySegment html$ = html == null ? MemorySegment.NULL : utf8($a, html);
++            $h.invokeExact(text$, html$);
++        } catch (Throwable $t) {
++            throw fail($t);
++        }
++    }
++
+     private static MethodHandle Rclipboard_get_text$;
+ 
+     /**
+diff --git a/bindings/luajit/raven.lua b/bindings/luajit/raven.lua
+index 33f6053..0ba2383 100644
+--- a/bindings/luajit/raven.lua
++++ b/bindings/luajit/raven.lua
+@@ -1015,6 +1015,7 @@ void Raction_set_builtins(int enabled);
+ int Raction_is_builtin(const char* name);
+ int Ropen_url(const char* url);
+ void Rclipboard_set_text(const char* text);
++void Rclipboard_set_html(const char* text, const char* html);
+ const char* Rclipboard_get_text(void);
+ RError Rerror_get_last(const char** detail, RSeverity* severity);
+ const char* Rerror_to_string(RError error);
+diff --git a/bindings/odin/raven/raven.odin b/bindings/odin/raven/raven.odin
+index e3e647c..962e12b 100644
+--- a/bindings/odin/raven/raven.odin
++++ b/bindings/odin/raven/raven.odin
+@@ -1707,6 +1707,12 @@ foreign lib {
+ 	// a program then really opened it).
+ 	Ropen_url :: proc(url: cstring) -> i32 ---
+ 	Rclipboard_set_text :: proc(text: cstring) ---
++	// Copies one content in two formats: `html` for the programs that
++	// paste formatting (word processors, chat, mail) and `text` for the
++	// others (editors, terminals). Each program takes the format it prefers.
++	// Where the window system has no clipboard formats (Win32 and macOS for
++	// now), or `html` is NULL, it is Rclipboard_set_text(text).
++	Rclipboard_set_html :: proc(text: cstring, html: cstring) ---
+ 	// Returns: The clipboard text, or "" when empty. Valid until the next call.
+ 	Rclipboard_get_text :: proc() -> cstring ---
+ 	// Retrieves and clears the last recorded error.
+diff --git a/bindings/python/raven.py b/bindings/python/raven.py
+index c474e8b..05c88aa 100644
+--- a/bindings/python/raven.py
++++ b/bindings/python/raven.py
+@@ -2661,6 +2661,19 @@ def Rclipboard_set_text(text):
+     _lib.Rclipboard_set_text(_s(text))
+ 
+ 
++_lib.Rclipboard_set_html.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
++_lib.Rclipboard_set_html.restype = None
++
++
++def Rclipboard_set_html(text, html):
++    """Copies one content in two formats: `html` for the programs that
++    paste formatting (word processors, chat, mail) and `text` for the
++    others (editors, terminals). Each program takes the format it prefers.
++    Where the window system has no clipboard formats (Win32 and macOS for
++    now), or `html` is NULL, it is Rclipboard_set_text(text)."""
++    _lib.Rclipboard_set_html(_s(text), _s(html))
++
++
+ _lib.Rclipboard_get_text.argtypes = []
+ _lib.Rclipboard_get_text.restype = ctypes.c_char_p
+ 
+diff --git a/bindings/rust/src/sys.rs b/bindings/rust/src/sys.rs
+index 06435ab..1fde7e1 100644
+--- a/bindings/rust/src/sys.rs
++++ b/bindings/rust/src/sys.rs
+@@ -1720,6 +1720,12 @@ extern "C" {
+     /// a program then really opened it).
+     pub fn Ropen_url(url: *const c_char) -> c_int;
+     pub fn Rclipboard_set_text(text: *const c_char);
++    /// Copies one content in two formats: `html` for the programs that
++    /// paste formatting (word processors, chat, mail) and `text` for the
++    /// others (editors, terminals). Each program takes the format it prefers.
++    /// Where the window system has no clipboard formats (Win32 and macOS for
++    /// now), or `html` is NULL, it is Rclipboard_set_text(text).
++    pub fn Rclipboard_set_html(text: *const c_char, html: *const c_char);
+     /// Returns: The clipboard text, or "" when empty. Valid until the next call.
+     pub fn Rclipboard_get_text() -> *const c_char;
+     /// Retrieves and clears the last recorded error.
+diff --git a/bindings/zig/raven.zig b/bindings/zig/raven.zig
+index 625d17f..61fd844 100644
+--- a/bindings/zig/raven.zig
++++ b/bindings/zig/raven.zig
+@@ -1694,6 +1694,12 @@ pub extern fn Raction_is_builtin(name: ?[*:0]const u8) c_int;
+ /// a program then really opened it).
+ pub extern fn Ropen_url(url: ?[*:0]const u8) c_int;
+ pub extern fn Rclipboard_set_text(text: ?[*:0]const u8) void;
++/// Copies one content in two formats: `html` for the programs that
++/// paste formatting (word processors, chat, mail) and `text` for the
++/// others (editors, terminals). Each program takes the format it prefers.
++/// Where the window system has no clipboard formats (Win32 and macOS for
++/// now), or `html` is NULL, it is Rclipboard_set_text(text).
++pub extern fn Rclipboard_set_html(text: ?[*:0]const u8, html: ?[*:0]const u8) void;
+ /// Returns: The clipboard text, or "" when empty. Valid until the next call.
+ pub extern fn Rclipboard_get_text() ?[*:0]const u8;
+ /// Retrieves and clears the last recorded error.
+diff --git a/include/raven/raven_core.h b/include/raven/raven_core.h
+index 3fe3d26..0583652 100644
+--- a/include/raven/raven_core.h
++++ b/include/raven/raven_core.h
+@@ -482,6 +482,15 @@ extern "C" {
+ 
+ 	RAVEN_API void Rclipboard_set_text(const char* text);
+ 
++	/**
++	 * @brief Copies one content in two formats: `html` for the programs that
++	 * paste formatting (word processors, chat, mail) and `text` for the
++	 * others (editors, terminals). Each program takes the format it prefers.
++	 * Where the window system has no clipboard formats (Win32 and macOS for
++	 * now), or `html` is NULL, it is Rclipboard_set_text(text).
++	 */
++	RAVEN_API void Rclipboard_set_html(const char* text, const char* html);
++
+ 	/** @return The clipboard text, or "" when empty. Valid until the next call. */
+ 	RAVEN_API const char* Rclipboard_get_text(void);
+ 
+diff --git a/src/core/context.c b/src/core/context.c
+index e0b9045..9c5cc56 100644
+--- a/src/core/context.c
++++ b/src/core/context.c
+@@ -525,6 +525,15 @@ void Rclipboard_set_text(const char* text) {
+ 	g_rvn.platform->clipboard_set(text ? text : "");
+ }
+ 
++void Rclipboard_set_html(const char* text, const char* html) {
++	RVN_API_GUARD_VOID();
++	if (html && g_rvn.platform->clipboard_set_html) {
++		g_rvn.platform->clipboard_set_html(text ? text : "", html);
++	} else {
++		g_rvn.platform->clipboard_set(text ? text : "");
++	}
++}
++
+ const char* Rclipboard_get_text(void) {
+ 	RVN_API_GUARD("");
+ 	rvn_free(g_rvn.clipboard);
+diff --git a/src/platform/platform.h b/src/platform/platform.h
+index 85d54ad..0c63c33 100644
+--- a/src/platform/platform.h
++++ b/src/platform/platform.h
+@@ -213,6 +213,8 @@ typedef struct rvn_platform_t {
+ 	void  (*wake)(void);
+ 
+ 	void  (*clipboard_set)(const char* text);
++	/** Optional (may be NULL): the same text, also offered as text/html. */
++	void  (*clipboard_set_html)(const char* text, const char* html);
+ 	/** Returns a rvn_alloc'ed string, or NULL. */
+ 	char* (*clipboard_get)(void);
+ 
+diff --git a/src/platform/wayland/wayland_platform.c b/src/platform/wayland/wayland_platform.c
+index 1433d19..9e208b9 100644
+--- a/src/platform/wayland/wayland_platform.c
++++ b/src/platform/wayland/wayland_platform.c
+@@ -507,6 +507,7 @@ static struct {
+ 
+ 	/* clipboard */
+ 	char* clipboard;
++	char* clipboard_html;          /* NULL: the selection is text only */
+ 	struct wl_data_source* source;
+ 	struct wl_data_offer* selection;
+ 
+@@ -1903,8 +1904,10 @@ static void rvn_wl_source_target(void* data, struct wl_data_source* source, cons
+ 
+ static void rvn_wl_source_send(void* data, struct wl_data_source* source, const char* mime, int32_t fd) {
+ 	const char* text = g_wl.clipboard ? g_wl.clipboard : "";
+-	size_t size = strlen(text), written = 0;
+-	RVN_UNUSED(data); RVN_UNUSED(source); RVN_UNUSED(mime);
++	size_t size, written = 0;
++	RVN_UNUSED(data); RVN_UNUSED(source);
++	if (g_wl.clipboard_html && mime && strcmp(mime, "text/html") == 0) text = g_wl.clipboard_html;
++	size = strlen(text);
+ 	/* (a reader that stops reading must not hang us forever: the pipe is non-blocking and given a deadline) */
+ 	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+ 	while (written < size) {
+@@ -1945,12 +1948,16 @@ static const struct wl_data_source_listener g_wl_source_listener = {
+ 	rvn_wl_source_dnd_drop_performed, rvn_wl_source_dnd_finished, rvn_wl_source_action
+ };
+ 
+-static void rvn_wl_clipboard_set(const char* text) {
++static void rvn_wl_clipboard_offer(const char* text, const char* html) {
+ 	rvn_str_set(&g_wl.clipboard, text);
++	rvn_free(g_wl.clipboard_html);
++	g_wl.clipboard_html = html ? rvn_strdup(html) : NULL;
+ 	if (!g_wl.data_device || g_wl.failed) return;
+ 	if (g_wl.source) wl_data_source_destroy(g_wl.source);
+ 	g_wl.source = wl_data_device_manager_create_data_source(g_wl.data_device_manager);
+ 	wl_data_source_add_listener(g_wl.source, &g_wl_source_listener, NULL);
++	/* (first: the programs that paste formatting look for it) */
++	if (html) wl_data_source_offer(g_wl.source, "text/html");
+ 	wl_data_source_offer(g_wl.source, "text/plain;charset=utf-8");
+ 	wl_data_source_offer(g_wl.source, "UTF8_STRING");
+ 	wl_data_source_offer(g_wl.source, "text/plain");
+@@ -1961,6 +1968,14 @@ static void rvn_wl_clipboard_set(const char* text) {
+ 	g_wlc.display_flush(g_wl.display);
+ }
+ 
++static void rvn_wl_clipboard_set(const char* text) {
++	rvn_wl_clipboard_offer(text, NULL);
++}
++
++static void rvn_wl_clipboard_set_html(const char* text, const char* html) {
++	rvn_wl_clipboard_offer(text, html);
++}
++
+ static char* rvn_wl_clipboard_get(void) {
+ 	uint32_t mimes;
+ 	const char* mime;
+@@ -2122,6 +2137,7 @@ static void rvn_wl_disconnect(void) {
+ 	if (g_wl.wake_pipe[0] >= 0) close(g_wl.wake_pipe[0]);
+ 	if (g_wl.wake_pipe[1] >= 0) close(g_wl.wake_pipe[1]);
+ 	rvn_free(g_wl.clipboard);
++	rvn_free(g_wl.clipboard_html);
+ 	rvn_free(g_wl.app_id);
+ 	memset(&g_wl, 0, sizeof(g_wl));
+ 	g_wl.repeat_fd = g_wl.wake_pipe[0] = g_wl.wake_pipe[1] = -1;
+@@ -2819,6 +2835,7 @@ const rvn_platform_t* rvn_platform_wayland(void) {
+ 		.pump = rvn_wl_pump,
+ 		.wake = rvn_wl_wake,
+ 		.clipboard_set = rvn_wl_clipboard_set,
++		.clipboard_set_html = rvn_wl_clipboard_set_html,
+ 		.clipboard_get = rvn_wl_clipboard_get,
+ 		.a11y_event = rvn_atspi_event,
+ 		.a11y_announce = rvn_atspi_announce,
+diff --git a/src/platform/x11/x11_platform.c b/src/platform/x11/x11_platform.c
+index beec050..1d08923 100644
+--- a/src/platform/x11/x11_platform.c
++++ b/src/platform/x11/x11_platform.c
+@@ -90,6 +90,7 @@ static struct {
+ 	/* never mapped: owns the clipboard selection and receives pasted data */
+ 	Window helper;
+ 	char* clipboard;
++	char* clipboard_html;   /* NULL: the selection is text only */
+ 	rvn_x11_transfer_t transfers[RVN_X11_INCR_MAX_TRANSFERS];
+ 	uint8_t keys_down[(R_KEY_COUNT + 7) / 8];
+ 
+@@ -101,6 +102,7 @@ static struct {
+ 	Atom net_wm_state_maximized_horz;
+ 	Atom motif_wm_hints;
+ 	Atom utf8_string;
++	Atom text_html;
+ 	Atom clipboard_atom;
+ 	Atom targets;
+ 	Atom incr;
+@@ -272,6 +274,7 @@ static int rvn_x11_init(rvn_pevent_handler_t handler, rvn_pregion_handler_t regi
+ 	g_x11.motif_wm_hints = XInternAtom(g_x11.display, "_MOTIF_WM_HINTS", False);
+ 	g_x11.utf8_string = XInternAtom(g_x11.display, "UTF8_STRING", False);
+ 	g_x11.clipboard_atom = XInternAtom(g_x11.display, "CLIPBOARD", False);
++	g_x11.text_html = XInternAtom(g_x11.display, "text/html", False);
+ 	g_x11.targets = XInternAtom(g_x11.display, "TARGETS", False);
+ 	g_x11.incr = XInternAtom(g_x11.display, "INCR", False);
+ 	g_x11.paste_property = XInternAtom(g_x11.display, "RVN_PASTE", False);
+@@ -336,6 +339,7 @@ static void rvn_x11_shutdown(void) {
+ 	if (g_x11.wake_pipe[0] >= 0) close(g_x11.wake_pipe[0]);
+ 	if (g_x11.wake_pipe[1] >= 0) close(g_x11.wake_pipe[1]);
+ 	rvn_free(g_x11.clipboard);
++	rvn_free(g_x11.clipboard_html);
+ 	memset(&g_x11, 0, sizeof(g_x11));
+ }
+ 
+@@ -787,12 +791,18 @@ static void rvn_x11_child_set_rect(rvn_pwindow_t* child, int x, int y, int width
+  *  Clipboard
+  * ------------------------------------------------------------------------- */
+ 
+-static void rvn_x11_clipboard_set(const char* text) {
++static void rvn_x11_clipboard_set_html(const char* text, const char* html) {
+ 	rvn_str_set(&g_x11.clipboard, text);
++	rvn_free(g_x11.clipboard_html);
++	g_x11.clipboard_html = html ? rvn_strdup(html) : NULL;
+ 	XSetSelectionOwner(g_x11.display, g_x11.clipboard_atom, g_x11.helper, CurrentTime);
+ 	XFlush(g_x11.display);
+ }
+ 
++static void rvn_x11_clipboard_set(const char* text) {
++	rvn_x11_clipboard_set_html(text, NULL);
++}
++
+ /* Largest piece of a property that fits in one request of this server. */
+ static size_t rvn_x11_chunk_size(void) {
+ 	long words = XExtendedMaxRequestSize(g_x11.display);
+@@ -926,14 +936,19 @@ static void rvn_x11_selection_request(const XSelectionRequestEvent* request) {
+ 	reply.xselection.time = request->time;
+ 	reply.xselection.property = request->property != None ? request->property : request->target;
+ 
++	if (request->target == g_x11.text_html && g_x11.clipboard_html) text = g_x11.clipboard_html;
++
+ 	if (request->target == g_x11.targets) {
+-		Atom targets[3];
+-		targets[0] = g_x11.targets;
+-		targets[1] = g_x11.utf8_string;
+-		targets[2] = XA_STRING;
++		Atom targets[4];
++		int count = 0;
++		targets[count++] = g_x11.targets;
++		if (g_x11.clipboard_html) targets[count++] = g_x11.text_html;
++		targets[count++] = g_x11.utf8_string;
++		targets[count++] = XA_STRING;
+ 		XChangeProperty(g_x11.display, request->requestor, reply.xselection.property, XA_ATOM, 32, PropModeReplace,
+-			(const unsigned char*)targets, 3);
+-	} else if (request->target == g_x11.utf8_string || request->target == XA_STRING) {
++			(const unsigned char*)targets, count);
++	} else if (request->target == g_x11.utf8_string || request->target == XA_STRING
++		|| (request->target == g_x11.text_html && g_x11.clipboard_html)) {
+ 		size_t size = strlen(text);
+ 		if (size > rvn_x11_chunk_size()) {
+ 			/* too large for one request: sent in pieces (INCR) */
+@@ -1634,6 +1649,7 @@ const rvn_platform_t* rvn_platform_x11(void) {
+ 		.pump = rvn_x11_pump,
+ 		.wake = rvn_x11_wake,
+ 		.clipboard_set = rvn_x11_clipboard_set,
++		.clipboard_set_html = rvn_x11_clipboard_set_html,
+ 		.clipboard_get = rvn_x11_clipboard_get,
+ 		.a11y_event = rvn_atspi_event,
+ 		.a11y_announce = rvn_atspi_announce,
+-- 
+2.43.0
+

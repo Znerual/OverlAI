@@ -1,12 +1,14 @@
 import pytest
 
 from overlai.theme import (
+    GLASS_STYLES,
     LIGHT_MIN_GLASS,
+    PANEL_OFFSET,
     Appearance,
-    build_css,
     effective_scheme,
     frame_alpha,
     panel_alpha,
+    render,
 )
 
 
@@ -60,54 +62,45 @@ def test_a_fully_opaque_setting_turns_the_glass_off_entirely():
     assert frame_alpha(1.0, "light") == pytest.approx(1.0)
 
 
-def test_the_css_carries_both_font_sizes():
-    css = build_css(
+def test_the_rendering_carries_both_font_sizes():
+    look = render(
         appearance(ui_font_size=9, text_font_size=22), desktop_prefers_dark=True
     )
-    assert "9pt" in css
-    assert "22pt" in css
+    assert look.ui_font_size == 9
+    assert look.text_font_size == 22
 
 
-def test_the_css_paints_a_translucent_window_background():
-    css = build_css(appearance(glass=0.6, scheme="dark"), desktop_prefers_dark=True)
-    assert "0.6" in css
-    assert "rgba(" in css
+def test_the_rendering_carries_the_glass_alphas():
+    look = render(appearance(glass=0.6, scheme="dark"), desktop_prefers_dark=True)
+    assert look.frame_alpha == pytest.approx(0.6)
+    assert look.panel_alpha == pytest.approx(0.6 + PANEL_OFFSET)
 
 
 def test_dark_and_light_produce_different_colours():
-    dark = build_css(appearance(scheme="dark"), desktop_prefers_dark=False)
-    light = build_css(appearance(scheme="light"), desktop_prefers_dark=False)
-    assert dark != light
+    dark = render(appearance(scheme="dark"), desktop_prefers_dark=False)
+    light = render(appearance(scheme="light"), desktop_prefers_dark=False)
+    assert dark.colours != light.colours
+    assert dark.look.endswith("_DARK")
+    assert light.look.endswith("_LIGHT")
 
 
-def test_labels_are_not_dimmed():
-    # The complaint that started this: labels carried GTK's dim-label class.
-    css = build_css(appearance(), desktop_prefers_dark=True)
-    assert "dim-label" not in css
+def test_an_unknown_glass_style_falls_back_rather_than_raising():
+    # A hand-edited config must not be what stops the Overlay from drawing.
+    look = render(appearance(glass_style="stained"), desktop_prefers_dark=True)
+    default = render(appearance(), desktop_prefers_dark=True)
+    assert look.material == default.material
 
 
-def test_the_css_is_valid_gtk_css():
-    gi = pytest.importorskip("gi")
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk
+def test_every_glass_style_names_a_look_and_material_raven_has():
+    from overlai.rv import r
 
-    if not Gtk.init_check():
-        pytest.skip("no display available")
-
-    for scheme in ("dark", "light"):
-        for glass in (0.5, 0.8, 1.0):
-            provider = Gtk.CssProvider()
-            errors: list[str] = []
-            provider.connect(
-                "parsing-error",
-                lambda _p, _s, error, sink=errors: sink.append(error.message),
+    for name in GLASS_STYLES:
+        for scheme in ("dark", "light"):
+            look = render(
+                appearance(glass_style=name, scheme=scheme), desktop_prefers_dark=True
             )
-            provider.load_from_string(
-                build_css(
-                    appearance(scheme=scheme, glass=glass), desktop_prefers_dark=True
-                )
-            )
-            assert not errors, f"{scheme} @ {glass}: {errors}"
+            assert hasattr(r, f"R_LOOK_{look.look}"), (name, look.look)
+            assert hasattr(r, f"R_MATERIAL_{look.material}"), (name, look.material)
 
 
 def test_a_known_scheme_maps_to_its_row():

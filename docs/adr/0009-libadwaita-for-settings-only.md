@@ -1,5 +1,10 @@
 # libadwaita styles the settings window, and only the settings window
 
+**Superseded by [ADR-0012](0012-raven-draws-every-window.md)**: Raven now draws
+both windows. What still holds is the settings window's behaviour: changes
+apply instantly, fields that trigger work commit on focus-out, and deleting a
+Preset asks first and offers an Undo.
+
 The settings window is an `Adw.PreferencesWindow`; the Overlay stays plain GTK4
 with hand-written CSS.
 
