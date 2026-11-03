@@ -36,6 +36,11 @@ Raven's own backdrop, and solid panels.
   the desktop's colour-scheme signal, notifications and Unix signals. Work
   crosses with `rv.ui_call` one way and `GLibThread.call` the other. Nothing
   on the GLib thread touches a widget.
+- **Every window draws its own title bar** with Raven's `HeaderBar`
+  (`R_WINDOW_CUSTOM_HEADER`). GNOME draws no title bars for applications, so
+  an OS one would come from libdecor, whose GNOME plugin is GTK3. Our patch
+  0002 makes Raven start libdecor only for a window that asks for it, so no
+  toolkit but Raven is ever loaded.
 - **Frosted glass is the default style.** The others stay selectable
   in Settings → Appearance.
 

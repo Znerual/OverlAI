@@ -74,9 +74,20 @@ class SettingsWindow:
         self._subtitles: list[w.Label] = []
         self._groups: list[w.Panel] = []
 
-        self.window = r.Rwindow_create("OverlAI Settings", 600, 760, r.R_WINDOW_HIDDEN)
+        # Raven draws the title bar itself, as it does the Overlay's. A title
+        # bar from the OS would come from libdecor on GNOME, and that means
+        # GTK3 loaded into the Daemon for one window's frame (ADR-0012).
+        self.window = r.Rwindow_create(
+            "OverlAI Settings",
+            600,
+            760,
+            r.R_WINDOW_HIDDEN | r.R_WINDOW_CUSTOM_HEADER,
+        )
         r.Rwindow_set_min_size(self.window, 480, 480)
         root = w.Box.vertical(0)
+        header = w.Widget(r.Rwidget_create(r.R_WIDGET_HEADER_BAR))
+        r.Rheader_bar_set_title(header.id, "OverlAI Settings")
+        root.add(header)
         tabs = w.Tabs()
         tabs.add_tab("Model", self._page(self._backend_groups()))
         tabs.add_tab("Listening", self._page(self._audio_groups()))

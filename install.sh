@@ -43,7 +43,7 @@ if [[ ! -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 && ! -e /usr/lib/libvulkan.s
 fi
 if (( ${#missing[@]} )); then
   echo "Raven needs: ${missing[*]}" >&2
-  echo "    sudo apt install build-essential cmake git libx11-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libvulkan1" >&2
+  echo "    sudo apt install build-essential cmake git libx11-dev libwayland-dev libxkbcommon-dev libvulkan1" >&2
   exit 1
 fi
 "$REPO/third_party/raven/build.sh"

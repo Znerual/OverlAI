@@ -20,6 +20,11 @@ Raven is not on PyPI and its API changes daily, so OverlAI builds it itself:
   Raven's own clipboard is text only, and OverlAI's Copy depends on both
   formats: see `docs/adr/0002-dual-format-clipboard.md`. Worth sending
   upstream, after which this patch goes away.
+- `0002-Wayland-start-libdecor-only-for-a-window-that-needs` makes Raven
+  start libdecor only for a window that wants a title bar from it. Started
+  unconditionally, it loaded its GTK plugin into the Daemon and asked the
+  desktop portal for settings, blocking startup for up to 25 s when the
+  portal was slow, although every OverlAI window draws its own header.
 
 ## Moving the pin
 

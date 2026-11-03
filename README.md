@@ -22,7 +22,7 @@ transcripts. Building Raven needs a C compiler and a few headers:
 
 ```bash
 sudo apt install build-essential cmake git libx11-dev libwayland-dev \
-  libxkbcommon-dev libdecor-0-dev libvulkan1 python3-gi gir1.2-xdp-1.0
+  libxkbcommon-dev libvulkan1 python3-gi gir1.2-xdp-1.0
 ```
 It reads `$LM_STUDIO_API_KEY` from your environment once and copies it into
 the first Preset in `~/.config/overlai/config.toml`; after that the variable is
