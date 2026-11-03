@@ -13,7 +13,7 @@ from contextlib import suppress
 
 from gi.repository import Gio, GLib
 
-from . import ipc
+from . import ipc, trace
 from .config import CONFIG_PATH
 from .glib_thread import GLibThread
 from .rv import r, start, ui_call
@@ -78,6 +78,7 @@ class SocketServer:
 
     def _dispatch(self, line: str) -> str:
         request = ipc.parse_request(line)
+        trace.press(request.command)
         refusal = self._presses.refusal(request, time.monotonic())
         if refusal is not None:
             return refusal
@@ -97,7 +98,7 @@ class SocketServer:
             return f"unknown command: {command}"
         # Acted on by the UI thread at its next frame; the Client only needs
         # to know the press was accepted.
-        ui_call(action)
+        ui_call(lambda: (trace.mark(f"ui: {command} starts"), action()))
         self._presses.settle(command, time.monotonic())
         return "ok"
 

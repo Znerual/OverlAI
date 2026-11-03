@@ -11,6 +11,7 @@ import time
 from contextlib import suppress
 from dataclasses import replace
 
+from . import trace
 from . import widgets as w
 from .audioagent import (
     AudioAgentError,
@@ -84,6 +85,7 @@ class Overlay:
         self._starting = False
         self._indicator = None
         self._visible = False
+        self._trace_frames = 0
         # Show asks for the clipboard once the window holds the keyboard: the
         # compositor offers the clipboard only to the focused window.
         self._fill_pending = False
@@ -364,7 +366,10 @@ class Overlay:
             return
         self._visible = visible
         if visible:
+            trace.mark("ui: showing the window")
             r.Rwindow_show(self.window)
+            trace.mark("ui: Rwindow_show returned")
+            self._trace_frames = 3
         else:
             self._fill_pending = False
             r.Rwindow_hide(self.window)
@@ -447,11 +452,18 @@ class Overlay:
         self._fill_deadline = time.monotonic() + 0.4
 
     def _apply_clipboard(self) -> None:
+        trace.mark("clipboard: reading")
         text = read_text()
+        trace.mark(f"clipboard: read {len(text)} chars")
         if text.strip() and text != self._last_copied:
             self.context_view.set_text(text)
 
     def _on_frame(self, _seconds: float, _user_data=None) -> None:
+        if self._trace_frames:
+            self._trace_frames -= 1
+            trace.mark(
+                f"frame after show (keyboard: {bool(r.Rwindow_is_active(self.window))})"
+            )
         if self._fill_pending:
             active = r.Rwindow_is_active(self.window)
             if not active:

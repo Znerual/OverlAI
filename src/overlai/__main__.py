@@ -4,12 +4,15 @@ import argparse
 import sys
 
 from . import ipc
-from .config import CONFIG_PATH, load_config
+
+# Not config: the Client runs on every press, and config imports httpx.
+from .paths import CONFIG_PATH
 
 
 def check(config_path: str) -> int:
     """Diagnose the selected Preset's Backend without needing the GUI."""
     from .chat import fetch_models
+    from .config import load_config
     from .stream import describe_error
 
     config = load_config(config_path)

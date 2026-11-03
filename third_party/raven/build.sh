@@ -38,8 +38,16 @@ cmake -S "$SRC" -B "$SRC/build" "${GENERATOR[@]}" \
   -DCMAKE_BUILD_TYPE=Release -DRAVEN_BUILD_SHARED=ON >/dev/null
 cmake --build "$SRC/build" --parallel --target raven >/dev/null
 
+# Installed by rename, never by overwriting: a running Daemon has the old
+# libraven.so mapped, and writing into that file under it is a segfault the
+# next time it runs code from the changed pages.
 mkdir -p "$OUT"
-cp -P "$SRC"/build/libraven.so* "$OUT/"
-cp "$SRC/bindings/python/raven.py" "$OUT/raven.py"
+install_atomically() {  # source, target
+  cp -P "$1" "$2.new" && mv -f "$2.new" "$2"
+}
+for lib in "$SRC"/build/libraven.so*; do
+  install_atomically "$lib" "$OUT/$(basename "$lib")"
+done
+install_atomically "$SRC/bindings/python/raven.py" "$OUT/raven.py"
 git -C "$SRC" rev-parse HEAD > "$OUT/BUILT_FROM"
 say "Raven is in $OUT"

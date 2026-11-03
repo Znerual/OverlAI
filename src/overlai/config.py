@@ -25,17 +25,8 @@ _TOML_ESCAPES = {
 }
 
 
-def default_config_path() -> str:
-    """The Preset's location, honouring XDG as install.sh does.
-
-    The installer writes the token to the XDG path; if this disagreed, the
-    Daemon would read a different file, find no token, and run on defaults.
-    """
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return str(Path(base) / "overlai" / "config.toml")
-
-
-CONFIG_PATH = default_config_path()
+# Re-exported: the rest of the package and the tests know them from here.
+from .paths import CONFIG_PATH, default_config_path  # noqa: F401
 
 
 def _toml_string(value: str) -> str:
