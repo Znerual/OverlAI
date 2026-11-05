@@ -1,4 +1,4 @@
-From f7c7137b08691d97e36011243e5f8986704c0c36 Mon Sep 17 00:00:00 2001
+From d8972a830eee5317a00d68325d92f74b7877e4ef Mon Sep 17 00:00:00 2001
 From: Laurenz Ruzicka <Laurenz.Ruzicka@ait.ac.at>
 Date: Thu, 5 Nov 2026 17:27:20 +0100
 Subject: [PATCH] Wayland: pace frames with wl_surface.frame, never the
@@ -12,25 +12,26 @@ wl_display_dispatch_queue, and the UI thread blocks behind it in
 rvn_renderer_throttle or Rwindow_hide. Reproduced within three show/hide
 cycles on an RTX PRO 2000 (driver 580.178.04) under GNOME Shell 46.
 
-The Wayland platform now asks for a frame callback with every frame and
-the core paints a window only once the compositor answered, or after one
-second without an answer. The renderer presents without the driver's
-vertical synchronization where the platform paces frames
-(rvn_present_vsync), so a present never waits on the compositor. The wait
-moves to the UI thread, where it is bounded and costs a late frame instead
-of a frozen application.
+With the Vulkan backend, the Wayland platform now asks for a frame callback
+with every frame and the core paints a window only once the compositor
+answered, or after one second without an answer. The renderer presents
+without the driver's vertical synchronization where the platform paces
+frames (rvn_present_vsync), so a present never waits on the compositor.
+The wait moves to the UI thread, where it is bounded and costs a late
+frame instead of a frozen application. The null backend presents nothing,
+so its frames are not paced.
 ---
- src/core/context.c                      | 10 ++++-
- src/core/context.h                      |  2 +
+ src/core/context.c                      | 16 ++++++-
+ src/core/context.h                      |  4 ++
  src/platform/platform.h                 | 16 +++++++
  src/platform/wayland/wayland_platform.c | 56 +++++++++++++++++++++++++
  src/render/device.c                     |  2 +-
  src/widget/widget.h                     |  2 +
  src/widget/window.c                     | 29 ++++++++++---
- 7 files changed, 109 insertions(+), 8 deletions(-)
+ 7 files changed, 117 insertions(+), 8 deletions(-)
 
 diff --git a/src/core/context.c b/src/core/context.c
-index 9c5cc56..bf3225d 100644
+index 9c5cc56..ae00a8a 100644
 --- a/src/core/context.c
 +++ b/src/core/context.c
 @@ -158,7 +158,7 @@ int Rinit_ex(const RInitDesc* user_desc) {
@@ -53,26 +54,34 @@ index 9c5cc56..bf3225d 100644
  	}
  	timer_delay = rvn_timers_next_delay();
  	if (timer_delay >= 0.0 && (timeout_seconds < 0.0 || timer_delay < timeout_seconds)) timeout_seconds = timer_delay;
-@@ -631,6 +633,10 @@ void rvn_update(void) {
+@@ -631,6 +633,16 @@ void rvn_update(void) {
  	g_rvn.in_update = R_FALSE;
  }
  
++int rvn_frame_pacing(void) {
++	/* (only the Vulkan backend presents to the window: a frame of the null backend would never be answered) */
++	return g_rvn.backend == R_BACKEND_VULKAN && g_rvn.platform &&
++		g_rvn.platform->window_frame_wait && g_rvn.platform->window_frame_begin;
++}
++
 +int rvn_present_vsync(void) {
-+	return g_rvn.vsync && !(g_rvn.platform && g_rvn.platform->window_frame_wait);
++	return g_rvn.vsync && !rvn_frame_pacing();
 +}
 +
  int Rdraw_frame(void) {
  	RVN_API_GUARD(R_FALSE);
  	rvn_windows_throttle();
 diff --git a/src/core/context.h b/src/core/context.h
-index 17b3319..3047002 100644
+index 17b3319..88b69c8 100644
 --- a/src/core/context.h
 +++ b/src/core/context.h
-@@ -308,6 +308,8 @@ void rvn_dispatch_end(void);
+@@ -308,6 +308,10 @@ void rvn_dispatch_end(void);
  
  /** Tasks, timers, frame callback, then layout and paint of the windows that changed (one frame). */
  void rvn_update(void);
-+/** Whether the renderer presents with the driver's vertical synchronization: not when the window system paces frames itself (rvn_platform_t::window_frame_wait). */
++/** Whether the window system paces the frames of the windows (rvn_platform_t::window_frame_wait). */
++int rvn_frame_pacing(void);
++/** Whether the renderer presents with the driver's vertical synchronization: not when the window system paces frames itself. */
 +int rvn_present_vsync(void);
  
  /** Wakes the event loop so that a frame is produced soon. Thread-safe. */
@@ -233,7 +242,7 @@ index b9ae35d..20b4a5e 100644
   * Waits until the windows that will paint can take a frame (the previous one
   * left for the renderer). Called before the input is read: the frame that
 diff --git a/src/widget/window.c b/src/widget/window.c
-index 6fadb69..23d851f 100644
+index 6fadb69..0af2223 100644
 --- a/src/widget/window.c
 +++ b/src/widget/window.c
 @@ -970,7 +970,7 @@ static void rvn_window_paint(rvn_window_t* window, RCapture* capture) {
@@ -250,7 +259,7 @@ index 6fadb69..23d851f 100644
  	frame->frames_in_flight = &window->frames_in_flight;
  	frame->render_us = &window->render_us;
 +	/* (asked before the frame is queued, so that the commit presenting it carries the request) */
-+	if (window->visible && g_rvn.platform->window_frame_begin) g_rvn.platform->window_frame_begin(window->platform);
++	if (window->visible && rvn_frame_pacing()) g_rvn.platform->window_frame_begin(window->platform);
  	rvn_renderer_submit_frame(frame);
  
  	/* native child windows follow the viewports that were just painted, the others hide */
@@ -263,7 +272,7 @@ index 6fadb69..23d851f 100644
 -	if (window->needs_layout || window->layout_spring_count > 0) return R_TRUE;
 +/* Seconds before the window system wants the next frame of this window: 0 = now (rvn_platform_t::window_frame_wait). */
 +static double rvn_window_frame_wait(rvn_window_t* window) {
-+	if (!g_rvn.platform->window_frame_wait || !window->platform || !window->visible) return 0.0;
++	if (!rvn_frame_pacing() || !window->platform || !window->visible) return 0.0;
 +	return g_rvn.platform->window_frame_wait(window->platform);
 +}
 +
