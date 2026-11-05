@@ -1,0 +1,303 @@
+From f7c7137b08691d97e36011243e5f8986704c0c36 Mon Sep 17 00:00:00 2001
+From: Laurenz Ruzicka <Laurenz.Ruzicka@ait.ac.at>
+Date: Thu, 5 Nov 2026 17:27:20 +0100
+Subject: [PATCH] Wayland: pace frames with wl_surface.frame, never the
+ driver's FIFO
+
+A FIFO present on Wayland waits inside the driver, without limit, for the
+compositor to answer the previous frame, and a compositor need not answer
+for a surface it does not show. With NVIDIA's driver a window hidden right
+after a frame therefore never presents again: the render thread blocks in
+wl_display_dispatch_queue, and the UI thread blocks behind it in
+rvn_renderer_throttle or Rwindow_hide. Reproduced within three show/hide
+cycles on an RTX PRO 2000 (driver 580.178.04) under GNOME Shell 46.
+
+The Wayland platform now asks for a frame callback with every frame and
+the core paints a window only once the compositor answered, or after one
+second without an answer. The renderer presents without the driver's
+vertical synchronization where the platform paces frames
+(rvn_present_vsync), so a present never waits on the compositor. The wait
+moves to the UI thread, where it is bounded and costs a late frame instead
+of a frozen application.
+---
+ src/core/context.c                      | 10 ++++-
+ src/core/context.h                      |  2 +
+ src/platform/platform.h                 | 16 +++++++
+ src/platform/wayland/wayland_platform.c | 56 +++++++++++++++++++++++++
+ src/render/device.c                     |  2 +-
+ src/widget/widget.h                     |  2 +
+ src/widget/window.c                     | 29 ++++++++++---
+ 7 files changed, 109 insertions(+), 8 deletions(-)
+
+diff --git a/src/core/context.c b/src/core/context.c
+index 9c5cc56..bf3225d 100644
+--- a/src/core/context.c
++++ b/src/core/context.c
+@@ -158,7 +158,7 @@ int Rinit_ex(const RInitDesc* user_desc) {
+ 	g_rvn.enable_validation = desc.enable_validation;
+ 	info.app_name = g_rvn.app_name;
+ 	info.enable_validation = desc.enable_validation;
+-	info.vsync = g_rvn.vsync;
++	info.vsync = rvn_present_vsync();
+ 	info.window_system = g_rvn.platform->system;
+ 	info.native_display = g_rvn.platform->native_display();
+ 	if (!rvn_renderer_init(backend, &info, threaded)) {
+@@ -595,7 +595,9 @@ void Rwait_events(double timeout_seconds) {
+ 	}
+ 	for (i = 0; i < g_rvn.windows.used && timeout_seconds != 0.0; i++) {
+ 		rvn_window_t* window = (rvn_window_t*)rvn_pool_at(&g_rvn.windows, i);
+-		if (window && rvn_window_wants_frame(window)) timeout_seconds = 0.0;
++		/* (a window waiting for the compositor sleeps until it answers, or until its wait runs out) */
++		double frame_in = window ? rvn_window_frame_in(window) : -1.0;
++		if (frame_in >= 0.0 && (timeout_seconds < 0.0 || frame_in < timeout_seconds)) timeout_seconds = frame_in;
+ 	}
+ 	timer_delay = rvn_timers_next_delay();
+ 	if (timer_delay >= 0.0 && (timeout_seconds < 0.0 || timer_delay < timeout_seconds)) timeout_seconds = timer_delay;
+@@ -631,6 +633,10 @@ void rvn_update(void) {
+ 	g_rvn.in_update = R_FALSE;
+ }
+ 
++int rvn_present_vsync(void) {
++	return g_rvn.vsync && !(g_rvn.platform && g_rvn.platform->window_frame_wait);
++}
++
+ int Rdraw_frame(void) {
+ 	RVN_API_GUARD(R_FALSE);
+ 	rvn_windows_throttle();
+diff --git a/src/core/context.h b/src/core/context.h
+index 17b3319..3047002 100644
+--- a/src/core/context.h
++++ b/src/core/context.h
+@@ -308,6 +308,8 @@ void rvn_dispatch_end(void);
+ 
+ /** Tasks, timers, frame callback, then layout and paint of the windows that changed (one frame). */
+ void rvn_update(void);
++/** Whether the renderer presents with the driver's vertical synchronization: not when the window system paces frames itself (rvn_platform_t::window_frame_wait). */
++int rvn_present_vsync(void);
+ 
+ /** Wakes the event loop so that a frame is produced soon. Thread-safe. */
+ void rvn_wake(void);
+diff --git a/src/platform/platform.h b/src/platform/platform.h
+index 0c63c33..e4b8a85 100644
+--- a/src/platform/platform.h
++++ b/src/platform/platform.h
+@@ -227,6 +227,22 @@ typedef struct rvn_platform_t {
+ 	 */
+ 	void  (*wait_service)(void);
+ 
++	/*
++	 * ---- frame pacing by the window system (optional, both NULL when it has none) ----
++	 *
++	 * A compositor that tells when it wants the next frame of a window
++	 * (Wayland: wl_surface.frame) paces drawing itself. The renderer then
++	 * presents without the driver's vertical synchronization (see
++	 * rvn_present_vsync): a driver waiting for the compositor inside the
++	 * present waits without limit when the compositor never answers, which
++	 * it is free not to do for a window it does not show.
++	 */
++
++	/** Seconds before `window` should present again: 0 = now. Always bounded: a compositor that never answers costs a slow frame, never a stuck window. */
++	double (*window_frame_wait)(rvn_pwindow_t* window);
++	/** A frame of `window` is about to be presented: ask the compositor when it wants the next one. */
++	void  (*window_frame_begin)(rvn_pwindow_t* window);
++
+ 	/* ---- accessibility (optional, NULL when the platform has none; core/accessibility.h) ---- */
+ 
+ 	/** Something changed in the tree a screen reader sees (rvn_a11y_event_t), at a node. */
+diff --git a/src/platform/wayland/wayland_platform.c b/src/platform/wayland/wayland_platform.c
+index 3641dea..caa1544 100644
+--- a/src/platform/wayland/wayland_platform.c
++++ b/src/platform/wayland/wayland_platform.c
+@@ -28,6 +28,7 @@
+  */
+ 
+ #include "../platform.h"
++#include "../../core/thread.h"
+ #include "../atspi.h"
+ #include "../x11/x11_internal.h"   /* the key symbols of X11 and of xkbcommon are the same numbers */
+ 
+@@ -432,6 +433,9 @@ struct rvn_pwindow_t {
+ 	int shown;
+ 	int configured;
+ 	int maximized;
++	/* the compositor was asked when it wants the next frame (wl_surface.frame), and has not answered yet */
++	struct wl_callback* frame_callback;
++	double frame_asked;          /* rvn_clock_seconds */
+ 	int transparent;
+ 	int blur;
+ 	/* from the last xdg_toplevel.configure, applied on xdg_surface.configure */
+@@ -719,6 +723,53 @@ static const struct wl_surface_listener g_wl_surface_listener = {
+ 	rvn_wl_surface_enter, rvn_wl_surface_leave, rvn_wl_surface_preferred_buffer_scale, rvn_wl_surface_preferred_buffer_transform
+ };
+ 
++/* ---------------------------------------------------------------------------
++ *  Frame pacing: the compositor says when it wants the next frame
++ *
++ * The renderer presents without the driver's vertical synchronization on
++ * Wayland (rvn_present_vsync): a FIFO present waits, inside the driver and
++ * without limit, for the compositor to answer the previous one, and a
++ * compositor need not answer for a surface it does not show. NVIDIA's driver
++ * then never returns once a window was hidden right after a frame. Here the
++ * same wait happens on the UI thread, where it is bounded: the window simply
++ * paints later, with everything that changed meanwhile.
++ * ------------------------------------------------------------------------- */
++
++/* A compositor that does not answer (it does not show the window) gets a frame this often anyway. */
++#define RVN_WL_FRAME_WAIT_MAX 1.0
++
++static void rvn_wl_frame_forget(rvn_pwindow_t* window) {
++	if (window->frame_callback) wl_callback_destroy(window->frame_callback);
++	window->frame_callback = NULL;
++}
++
++static void rvn_wl_frame_done(void* data, struct wl_callback* callback, uint32_t time) {
++	rvn_pwindow_t* window = (rvn_pwindow_t*)data;
++	RVN_UNUSED(time);
++	if (window->frame_callback == callback) window->frame_callback = NULL;
++	wl_callback_destroy(callback);
++}
++
++static const struct wl_callback_listener g_wl_frame_listener = { rvn_wl_frame_done };
++
++static double rvn_wl_window_frame_wait(rvn_pwindow_t* window) {
++	double waited;
++	if (!window->frame_callback || g_wl.failed) return 0.0;
++	waited = rvn_clock_seconds() - window->frame_asked;
++	return waited >= RVN_WL_FRAME_WAIT_MAX ? 0.0 : RVN_WL_FRAME_WAIT_MAX - waited;
++}
++
++static void rvn_wl_window_frame_begin(rvn_pwindow_t* window) {
++	if (g_wl.failed || window->is_child || !window->shown) return;
++	/* (an answer that never came is not waited for twice) */
++	rvn_wl_frame_forget(window);
++	window->frame_callback = wl_surface_frame(window->surface);
++	if (!window->frame_callback) return;
++	wl_callback_add_listener(window->frame_callback, &g_wl_frame_listener, window);
++	window->frame_asked = rvn_clock_seconds();
++	/* (no commit: the renderer's present commits the request with the frame) */
++}
++
+ static void rvn_wl_fractional_preferred_scale(void* data, struct wp_fractional_scale_v1* fractional, uint32_t scale) {
+ 	rvn_pwindow_t* window = (rvn_pwindow_t*)data;
+ 	RVN_UNUSED(fractional);
+@@ -2405,6 +2456,7 @@ static void rvn_wl_window_destroy(rvn_pwindow_t* window) {
+ 	}
+ 	if (g_wl.drag_window == window) g_wl.drag_window = NULL;
+ 	if (!g_wl.failed) {
++		rvn_wl_frame_forget(window);
+ 		if (window->subsurface) wl_subsurface_destroy(window->subsurface);
+ 		if (window->effect) ext_background_effect_surface_v1_destroy(window->effect);
+ 		rvn_wl_drop_toplevel(window);
+@@ -2474,6 +2526,8 @@ static float rvn_wl_window_get_scale(rvn_pwindow_t* window) {
+ 
+ static void rvn_wl_window_show(rvn_pwindow_t* window, int visible) {
+ 	if (g_wl.failed || window->is_child) return;
++	/* an unmapped surface's request may never be answered: the next show starts afresh */
++	rvn_wl_frame_forget(window);
+ 	if (visible) {
+ 		if (window->shown) return;
+ 		window->shown = R_TRUE;
+@@ -2841,6 +2895,8 @@ const rvn_platform_t* rvn_platform_wayland(void) {
+ 		.child_set_rect = rvn_wl_child_set_rect,
+ 		.pump = rvn_wl_pump,
+ 		.wake = rvn_wl_wake,
++		.window_frame_wait = rvn_wl_window_frame_wait,
++		.window_frame_begin = rvn_wl_window_frame_begin,
+ 		.clipboard_set = rvn_wl_clipboard_set,
+ 		.clipboard_set_html = rvn_wl_clipboard_set_html,
+ 		.clipboard_get = rvn_wl_clipboard_get,
+diff --git a/src/render/device.c b/src/render/device.c
+index 05805c8..361e0c6 100644
+--- a/src/render/device.c
++++ b/src/render/device.c
+@@ -35,7 +35,7 @@ void rvn_device_check(void) {
+ 	memset(&info, 0, sizeof(info));
+ 	info.app_name = g_rvn.app_name ? g_rvn.app_name : "Raven application";
+ 	info.enable_validation = g_rvn.enable_validation;
+-	info.vsync = g_rvn.vsync;
++	info.vsync = rvn_present_vsync();
+ 	info.window_system = g_rvn.platform->system;
+ 	info.native_display = g_rvn.platform->native_display();
+ 
+diff --git a/src/widget/widget.h b/src/widget/widget.h
+index b9ae35d..20b4a5e 100644
+--- a/src/widget/widget.h
++++ b/src/widget/widget.h
+@@ -883,6 +883,8 @@ void rvn_window_update(rvn_window_t* window);
+ void rvn_window_layout(rvn_window_t* window);
+ /** R_TRUE when the window will produce a frame at the next update. */
+ int  rvn_window_wants_frame(rvn_window_t* window);
++/** Seconds until the window wants a frame: 0 = now, negative = nothing to do (it waits for an event). */
++double rvn_window_frame_in(rvn_window_t* window);
+ /*
+  * Waits until the windows that will paint can take a frame (the previous one
+  * left for the renderer). Called before the input is read: the frame that
+diff --git a/src/widget/window.c b/src/widget/window.c
+index 6fadb69..23d851f 100644
+--- a/src/widget/window.c
++++ b/src/widget/window.c
+@@ -970,7 +970,7 @@ static void rvn_window_paint(rvn_window_t* window, RCapture* capture) {
+ 	frame->data.window = window->id;
+ 	frame->data.framebuffer_width = (Ruint)window->width_px;
+ 	frame->data.framebuffer_height = (Ruint)window->height_px;
+-	frame->data.vsync = g_rvn.vsync;
++	frame->data.vsync = rvn_present_vsync();
+ 	if (rvn_window_see_through(window)) {
+ 		/* only what the widgets draw hides the screen; a clear color of the window, if any, veils it (premultiplied) */
+ 		float alpha = window->has_clear_color ? window->clear_color[3] : 0.0f;
+@@ -991,6 +991,8 @@ static void rvn_window_paint(rvn_window_t* window, RCapture* capture) {
+ 	frame->capture = capture;
+ 	frame->frames_in_flight = &window->frames_in_flight;
+ 	frame->render_us = &window->render_us;
++	/* (asked before the frame is queued, so that the commit presenting it carries the request) */
++	if (window->visible && g_rvn.platform->window_frame_begin) g_rvn.platform->window_frame_begin(window->platform);
+ 	rvn_renderer_submit_frame(frame);
+ 
+ 	/* native child windows follow the viewports that were just painted, the others hide */
+@@ -999,14 +1001,30 @@ static void rvn_window_paint(rvn_window_t* window, RCapture* capture) {
+ 	}
+ }
+ 
+-int rvn_window_wants_frame(rvn_window_t* window) {
+-	if (window->dead) return R_FALSE;
+-	if (window->needs_layout || window->layout_spring_count > 0) return R_TRUE;
++/* Seconds before the window system wants the next frame of this window: 0 = now (rvn_platform_t::window_frame_wait). */
++static double rvn_window_frame_wait(rvn_window_t* window) {
++	if (!g_rvn.platform->window_frame_wait || !window->platform || !window->visible) return 0.0;
++	return g_rvn.platform->window_frame_wait(window->platform);
++}
++
++static int rvn_window_wants_paint(rvn_window_t* window) {
+ 	if (!rvn_window_can_paint(window) || !window->visible) return R_FALSE;
+ 	return window->needs_paint || window->continuous || rvn_atomic_load(&window->animating) != 0 || rvn_touch_animating(window) ||
+ 		rvn_atomic_load(&window->realtime_viewports) > 0 || rvn_atomic_load(&window->redraw_requested) != 0;
+ }
+ 
++double rvn_window_frame_in(rvn_window_t* window) {
++	if (window->dead) return -1.0;
++	if (window->needs_layout) return 0.0;
++	/* what moves is only worth stepping when it can be shown */
++	if (window->layout_spring_count > 0 || rvn_window_wants_paint(window)) return rvn_window_frame_wait(window);
++	return -1.0;
++}
++
++int rvn_window_wants_frame(rvn_window_t* window) {
++	return rvn_window_frame_in(window) == 0.0;
++}
++
+ void rvn_widget_animate_layout(rvn_widget_t* widget, RSpring* spring, float target, RMotion motion) {
+ 	rvn_window_t* window = widget->window;
+ 	rvn_layout_spring_t* entry = NULL;
+@@ -1073,7 +1091,8 @@ void rvn_window_update(rvn_window_t* window) {
+ 		window->needs_paint = R_TRUE;
+ 	}
+ 	if (window->needs_layout) rvn_window_layout(window);
+-	if (window->needs_paint) rvn_window_paint(window, NULL);
++	/* (the compositor did not ask for a frame yet: it is painted when it does, with all that changed meanwhile) */
++	if (window->needs_paint && rvn_window_frame_wait(window) <= 0.0) rvn_window_paint(window, NULL);
+ }
+ 
+ void rvn_invalidate_all_windows(void) {
+-- 
+2.43.0
+

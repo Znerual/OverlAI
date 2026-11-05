@@ -25,6 +25,12 @@ Raven is not on PyPI and its API changes daily, so OverlAI builds it itself:
   unconditionally, it loaded its GTK plugin into the Daemon and asked the
   desktop portal for settings, blocking startup for up to 25 s when the
   portal was slow, although every OverlAI window draws its own header.
+- `0003-Wayland-pace-frames-with-wl_surface.frame` stops Raven presenting
+  with the driver's FIFO mode on Wayland and paces frames with the
+  compositor's frame callbacks instead, on the UI thread with a 1 s limit.
+  With NVIDIA's driver a FIFO present waits forever for a compositor that
+  stopped answering (a window hidden right after a frame), which froze the
+  Daemon on the next Show, tray Quit included. Worth sending upstream.
 
 ## Moving the pin
 
