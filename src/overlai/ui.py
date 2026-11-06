@@ -6,6 +6,7 @@ portal, the desktop's colour scheme, the indicator — goes through the
 GLibThread the Daemon passes in.
 """
 
+import os
 import threading
 import time
 from contextlib import suppress
@@ -26,6 +27,7 @@ from .clipboard import copy_reply, read_text
 from .config import CONFIG_PATH, Preset, load_config
 from .conversation import Conversation
 from .desktop import desktop_prefers_dark, watch_color_scheme
+from .document import Document, DocumentError, read_file
 from .indicator import MenuActions, build_indicator
 from .models import ModelInfo
 from .prompt import build_messages, user_text
@@ -69,9 +71,15 @@ class Overlay:
         self._reply_text = ""
         self._pending_question = ""
         self._pending_shot: Shot | None = None
+        self._pending_documents: list[Document] = []
         self._turn_id = 0
         self._scroll_in = 0
         self.shot: Shot | None = None
+        self.documents: list[Document] = []
+        # Moves on every Clear, so files still being read can tell they were
+        # added to a sheet the user has since thrown away.
+        self._sheet_id = 0
+        self._picking = False
         self._capture_cancellable = None
         self._catalog: dict[str, ModelInfo] = {}
         # Which Backend the catalog describes, and which fetch may replace it.
@@ -116,6 +124,17 @@ class Overlay:
             self._on_close_request,
             returns=True,
         )
+        # The whole window takes files dropped from the file manager: no widget
+        # in it has a drop target of its own, and a window-sized target is
+        # the easiest one to hit.
+        w.connect(
+            "drop",
+            "RDropCallback",
+            r.Rwindow_set_drop_callback,
+            self.window,
+            self._on_drop,
+            returns=True,
+        )
         w.connect(
             "hook",
             "RWindowEventHook",
@@ -145,11 +164,16 @@ class Overlay:
         self.mic_button.set_tooltip_text("Checking for AudioAgent…")
         camera = w.Button("Screenshot", self.capture)
         camera.set_tooltip_text("Take a screenshot as Context (Ctrl+Shift+S)")
+        add_file = w.Button("Add file", self.pick_files)
+        add_file.set_tooltip_text(
+            "Add PDFs, text files or an image as Context (Ctrl+O), "
+            "or drop them on this window"
+        )
         # The buttons sit on a Panel of their own rather than on the header:
         # the header is the see-through frame, and text there has whatever
         # happens to be behind the window as its background (ADR-0008).
         header_row = w.Box.horizontal(2)
-        for button in (camera, self.mic_button, gear):
+        for button in (add_file, camera, self.mic_button, gear):
             header_row.add(button, valign=r.R_VALIGN_CENTER)
         self.header_group = w.Panel(header_row, padding=(3, 3, 3, 3))
         header.add(
@@ -159,7 +183,7 @@ class Overlay:
             padding=(0, 4, 6, 4),
         )
         self.header = header
-        self.header_buttons = [gear, self.mic_button, camera]
+        self.header_buttons = [gear, self.mic_button, camera, add_file]
         root.add(header)
 
         body = w.Box.vertical(14)
@@ -199,6 +223,21 @@ class Overlay:
         )
         self.transcript_panel.set_visible(False)
         body.add(self.transcript_panel)
+
+        # Documents
+        self.documents_label = self._hint("")
+        drop_documents = w.Button("Discard all", lambda: self.set_documents([]))
+        drop_documents.set_tooltip_text("Discard every file")
+        self._buttons.append(drop_documents)
+        self.documents_list = w.Box.vertical(2)
+        self.documents_panel = self._panel(
+            "Files",
+            self.documents_list,
+            hint=self.documents_label,
+            extra=drop_documents,
+        )
+        self.documents_panel.set_visible(False)
+        body.add(self.documents_panel)
 
         # Context
         self.context_view = w.Editor()
@@ -420,10 +459,13 @@ class Overlay:
         self.conversation.clear()
         self.set_shot(None)
         self.set_transcript(None)
+        self.set_documents([])
         # Abandon any in-flight turn: its reply must not land in the
         # Conversation we just emptied, and its Shot must not come back.
         self._turn_id += 1
+        self._sheet_id += 1
         self._pending_shot = None
+        self._pending_documents = []
         self._pending_question = ""
         self._last_reply = ""
         self.context_view.set_text("")
@@ -542,6 +584,141 @@ class Overlay:
             return
         self.shot_label.set_text(shot.label())
         self.shot_picture.set_png(shot.png)
+
+    # ------------------------------------------------------------------- files
+
+    def pick_files(self) -> None:
+        """Open GNOME's file chooser and add whatever is picked."""
+        if self._picking:
+            return
+        self._picking = True
+
+        def picked(paths: list[str], error: str | None) -> None:
+            self._picking = False
+            if error:
+                self.status.set_text(error)
+            elif paths:
+                self.add_files(paths)
+
+        def start() -> None:
+            # On the GLib thread: the portal answers on GLib's main loop.
+            from .picker import pick_files
+
+            try:
+                pick_files(lambda *result: ui_call(picked, *result))
+            except Exception as error:
+                ui_call(picked, [], f"Could not open the file chooser: {error}")
+
+        self.glib.call(start)
+
+    def add_files(self, paths: list[str]) -> None:
+        """Read files in the background and attach them as Context.
+
+        Text and PDFs become Documents; an image becomes the Shot.
+        """
+        if not paths:
+            return
+        sheet = self._sheet_id
+        names = ", ".join(os.path.basename(path) for path in paths)
+        self.status.set_text(f"Reading {names}…")
+
+        def work() -> None:
+            results: list[Document | Shot] = []
+            errors: list[str] = []
+            for path in paths:
+                try:
+                    results.append(read_file(path))
+                except DocumentError as error:
+                    errors.append(str(error))
+                except Exception as error:
+                    errors.append(f"Could not read {os.path.basename(path)}: {error}")
+            ui_call(self._files_read, results, errors, sheet)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _files_read(
+        self, results: list[Document | Shot], errors: list[str], sheet: int
+    ) -> None:
+        if sheet != self._sheet_id:
+            # Cleared while reading: the files belong to a sheet that is gone.
+            return
+        documents = [item for item in results if isinstance(item, Document)]
+        shots = [item for item in results if isinstance(item, Shot)]
+        known = {(document.name, document.text) for document in self.documents}
+        added = [d for d in documents if (d.name, d.text) not in known]
+        if added:
+            self.set_documents([*self.documents, *added])
+        notes = []
+        if added:
+            unit = "file" if len(added) == 1 else "files"
+            notes.append(f"{len(added)} {unit} attached.")
+        if shots:
+            # One Shot at a time, as with a Capture: the last image wins.
+            self.set_shot(shots[-1])
+            notes.append(f"Image attached ({shots[-1].label()}).")
+            if len(shots) > 1:
+                notes.append("Only one image can be attached; kept the last.")
+        notes.extend(errors)
+        if not notes and documents:
+            notes.append("Already attached.")
+        refusal = self._shot_refusal() if shots else None
+        self.status.set_text(refusal or " ".join(notes))
+
+    def set_documents(self, documents: list[Document]) -> None:
+        self.documents = list(documents)
+        self.documents_panel.set_visible(bool(self.documents))
+        self.documents_list.clear()
+        if not self.documents:
+            self.documents_label.set_text("")
+            return
+        total = sum(len(document.text) for document in self.documents)
+        unit = "file" if len(self.documents) == 1 else "files"
+        # ~4 characters per token is close enough to warn about a full window.
+        self.documents_label.set_text(
+            f"{len(self.documents)} {unit}, ~{total / 4000:.0f}k tokens"
+            if total >= 4000
+            else f"{len(self.documents)} {unit}"
+        )
+        for document in self.documents:
+            self.documents_list.add(self._document_row(document))
+
+    def _document_row(self, document: Document) -> w.Widget:
+        row = w.Box.horizontal(6)
+        name = w.Label(document.label())
+        row.add(name, fill=1.0, valign=r.R_VALIGN_CENTER)
+        remove = w.Button("Remove")
+        self._paint_button(remove)
+        remove.set_tooltip_text(f"Remove {document.name}")
+        remove.on_click(lambda d=document: self._remove_document(d))
+        row.add(remove, valign=r.R_VALIGN_CENTER)
+        return row
+
+    def _remove_document(self, document: Document) -> None:
+        self.set_documents([d for d in self.documents if d is not document])
+
+    def _on_drop(self, event) -> bool:
+        """Files dropped on the window become Context; dropped text, Context text.
+
+        Every drag is accepted while it hovers: what it carries is only known
+        once it is dropped.
+        """
+        if event is None:
+            return False
+        if event.phase != r.R_DROP_DROPPED:
+            return event.phase != r.R_DROP_LEAVE
+        paths = [
+            os.fsdecode(event.paths[index]) for index in range(event.path_count)
+        ]
+        if paths:
+            self.add_files(paths)
+            return True
+        if event.text:
+            text = os.fsdecode(event.text)
+            current = self.context_view.get_text()
+            joined = f"{current.rstrip()}\n\n{text}" if current.strip() else text
+            self.context_view.set_text(joined)
+            return True
+        return False
 
     # --------------------------------------------------------------- listening
 
@@ -975,6 +1152,9 @@ class Overlay:
         if event.key == r.R_KEY_L and event.modifiers & wanted == wanted:
             self.listen_toggle()
             return True
+        if event.key == r.R_KEY_O and event.modifiers & wanted == r.R_MOD_CTRL:
+            self.pick_files()
+            return True
         if event.key != r.R_KEY_ESCAPE:
             return False
         if self._streaming and not self._cancelled:
@@ -1014,6 +1194,7 @@ class Overlay:
         transcript = ""
         if first_turn and self.transcript is not None:
             transcript = self.transcript.as_text()
+        documents = list(self.documents)
         messages = build_messages(
             system=self.config.preset.system_prompt,
             context=context,
@@ -1022,15 +1203,18 @@ class Overlay:
             first_turn=first_turn,
             shot=self.shot,
             transcript=transcript,
+            documents=documents,
         )
         # History keeps the text of the turn but not the image: a Shot travels
-        # with its own message once, and is never re-sent (ADR-0006).
+        # with its own message once, and is never re-sent (ADR-0006). The text
+        # of a Document stays, as text does (ADR-0013).
         self.conversation.add_user(
             user_text(
                 context=context,
                 question=question,
                 first_turn=first_turn,
                 transcript=transcript,
+                documents=documents,
             ),
             now=time.monotonic(),
         )
@@ -1051,6 +1235,9 @@ class Overlay:
         self._pending_question = question
         self._pending_shot = self.shot
         self.set_shot(None)
+        # Documents too: once sent, they live on in the history as text.
+        self._pending_documents = list(self.documents)
+        self.set_documents([])
         self.question_view.set_text("")
         self._set_copy_ready(False)
         # Naming the Preset makes a switch mid-Conversation visible.
@@ -1106,6 +1293,7 @@ class Overlay:
             return
         self._streaming = False
         self._pending_shot = None
+        self._pending_documents = []
         self.conversation.add_assistant(reply, now=time.monotonic())
         self._last_reply = reply
         self._set_copy_ready(bool(reply.strip()))
@@ -1130,6 +1318,10 @@ class Overlay:
             self.question_view.set_text(self._pending_question)
         if self.shot is None and self._pending_shot is not None:
             self.set_shot(self._pending_shot)
+        if self._pending_documents:
+            # Files added while the request ran go after the ones it carried.
+            self.set_documents([*self._pending_documents, *self.documents])
+            self._pending_documents = []
         self._set_copy_ready(bool(self._last_reply.strip()))
         self._append(f"\n[{message}]\n")
         self.status.set_text(message)

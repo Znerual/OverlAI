@@ -61,7 +61,7 @@ The ordered exchange of messages within one Show/Close cycle. Never persisted to
 _Avoid_: Session, history, thread, chat
 
 **Context**:
-The material a Question is *about*: Context text, a Shot, a Transcript, or any combination of the three. Distinguished from the Question by authorship — Context is quoted from elsewhere, the Question is written by the user.
+The material a Question is *about*: Context text, a Shot, a Transcript, Documents, or any combination of them. Distinguished from the Question by authorship — Context is quoted from elsewhere, the Question is written by the user.
 _Avoid_: Input, selection, prompt, payload
 
 **Context text**:
@@ -71,6 +71,10 @@ _Avoid_: Pasted text, clipboard text
 **Shot**:
 The image half of Context: one screenshot, held in memory as PNG bytes and never written to disk by us. At most one Shot is attached at a time. Unlike Context text, a Shot travels with the message it was attached to rather than only the first one.
 _Avoid_: Screenshot, capture, image, attachment, grab
+
+**Document**:
+A file the user added as Context, held as the text read out of it: a PDF's text layer, or a text file as it is. Added with the Add file button or by dropping files on the Overlay, any number at a time. Like a Shot it travels with the message it was attached to; unlike a Shot it then stays in the Conversation's history, because it is text. A dropped or picked image is not a Document: it becomes the Shot.
+_Avoid_: File, attachment, upload
 
 **Capture**:
 The act of obtaining a Shot: the Overlay is not on screen, GNOME's own screenshot picker opens through the desktop portal, and the Overlay is Restored with the result attached. Reached from the camera button, from within the Overlay, or from the Capture hotkey with the Overlay never shown. A Capture the user cancels changes nothing, and is refused outright while a Reply is streaming.

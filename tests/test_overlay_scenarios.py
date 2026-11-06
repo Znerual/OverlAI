@@ -5,6 +5,8 @@ they are cheap to pin down. Raven runs headless here (no window system, no
 GPU), so they need no display.
 """
 
+import ctypes
+import os
 import threading
 import time
 
@@ -15,6 +17,7 @@ from overlai import settings as settings_module
 from overlai import ui
 from overlai import widgets as w
 from overlai.audioagent import AudioAgentDown, AudioAgentStatus, Listening
+from overlai.document import Document
 from overlai.indicator import Indicator
 from overlai.models import ModelInfo
 from overlai.rv import r, start
@@ -552,3 +555,135 @@ def test_deleting_a_preset_offers_an_undo(overlay):
     settings.toast_button.click()
     assert [p.name for p in overlay.config.presets] == ["LM Studio", "Second"]
     assert not settings.toast.get_visible()
+
+
+# ------------------------------------------------------------------- files
+
+
+def a_document(name: str = "notes.txt", text: str = "buy milk") -> Document:
+    return Document(name, text)
+
+
+def drop_event(phase, *, paths=(), text=None):
+    event = r.RDropEvent()
+    event.phase = phase
+    encoded = [os.fsencode(path) for path in paths]
+    array = (ctypes.c_char_p * max(1, len(encoded)))(*encoded)
+    event.paths = ctypes.cast(array, ctypes.POINTER(ctypes.c_char_p))
+    event.path_count = len(encoded)
+    event.text = text.encode() if text is not None else None
+    # The array must outlive the event; keep it on the struct.
+    event._keep = array
+    return event
+
+
+def test_a_hovering_drag_is_accepted_so_the_window_lights_up(overlay):
+    assert overlay._on_drop(drop_event(r.R_DROP_ENTER))
+    assert overlay._on_drop(drop_event(r.R_DROP_MOVE))
+
+
+def test_dropped_files_are_read_and_attached(overlay, tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("buy milk")
+    picture = tmp_path / "chart.png"
+    picture.write_bytes(png_bytes(40, 30))
+
+    assert overlay._on_drop(
+        drop_event(r.R_DROP_DROPPED, paths=[str(notes), str(picture)])
+    )
+    wait_for(lambda: overlay.documents and overlay.shot is not None)
+
+    assert overlay.documents == [Document("notes.txt", "buy milk")]
+    assert overlay.documents_panel.get_visible()
+    assert "1 file attached." in overlay.status.get_text()
+
+
+def test_a_file_that_cannot_be_read_says_why(overlay, tmp_path):
+    binary = tmp_path / "program"
+    binary.write_bytes(b"\x00\x01")
+
+    overlay.add_files([str(binary)])
+    wait_for(lambda: "not a text file" in overlay.status.get_text())
+
+    assert overlay.documents == []
+
+
+def test_the_same_file_twice_is_attached_once(overlay, tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("buy milk")
+
+    overlay.add_files([str(notes)])
+    wait_for(lambda: overlay.documents)
+    overlay.add_files([str(notes)])
+    wait_for(lambda: overlay.status.get_text() == "Already attached.")
+
+    assert len(overlay.documents) == 1
+
+
+def test_dropped_text_joins_the_context(overlay):
+    overlay.context_view.set_text("first")
+
+    overlay._on_drop(drop_event(r.R_DROP_DROPPED, text="second"))
+
+    assert overlay.context_view.get_text() == "first\n\nsecond"
+
+
+def test_files_read_after_a_clear_are_not_attached(overlay, tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("buy milk")
+    sheet = overlay._sheet_id
+
+    overlay.clear()
+    overlay._files_read([a_document()], [], sheet)
+
+    assert overlay.documents == []
+
+
+def test_a_document_is_sent_with_its_question_and_kept_in_history(
+    overlay, monkeypatch
+):
+    sent = {}
+    monkeypatch.setattr(
+        ui, "stream_reply", lambda *a, **k: sent.setdefault("messages", a[1]) or ""
+    )
+    overlay.set_documents([a_document()])
+    overlay.question_view.set_text("what do I need?")
+
+    overlay.ask()
+    wait_for(lambda: "messages" in sent)
+
+    assert '<document name="notes.txt">' in sent["messages"][-1]["content"]
+    # Sent once, then part of the history rather than still attached.
+    assert overlay.documents == []
+    assert not overlay.documents_panel.get_visible()
+    assert "buy milk" in overlay.conversation.messages[0]["content"]
+
+
+def test_a_failed_turn_hands_the_documents_back(overlay):
+    document = a_document()
+    overlay.set_documents([document])
+    overlay._begin_turn("what is this?")
+    later = a_document("later.txt", "added mid-request")
+    overlay.set_documents([later])
+
+    overlay._fail("Can't reach the server", overlay._turn_id)
+
+    assert overlay.documents == [document, later]
+
+
+def test_clearing_drops_the_documents(overlay):
+    overlay.set_documents([a_document()])
+
+    overlay.clear()
+
+    assert overlay.documents == []
+    assert not overlay.documents_panel.get_visible()
+
+
+def test_removing_one_document_keeps_the_others(overlay):
+    first, second = a_document("a.txt", "a"), a_document("b.txt", "b")
+    overlay.set_documents([first, second])
+
+    overlay._remove_document(first)
+
+    assert overlay.documents == [second]

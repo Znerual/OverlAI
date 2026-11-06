@@ -139,3 +139,51 @@ def test_a_transcript_travels_alongside_a_shot():
 
 def test_an_empty_transcript_adds_nothing():
     assert build(transcript="   ", question="q")[1]["content"] == "q"
+
+
+class Doc:
+    def __init__(self, name: str, text: str):
+        self.name = name
+        self.text = text
+
+
+def test_a_document_is_delimited_and_named():
+    msgs = build(documents=[Doc("a.pdf", "  page one  ")], question="summarise")
+    assert msgs[-1]["content"] == (
+        '<document name="a.pdf">\npage one\n</document>\n\nsummarise'
+    )
+
+
+def test_a_document_goes_with_a_later_turn_too():
+    msgs = build(
+        context="ignored now",
+        documents=[Doc("b.txt", "body")],
+        first_turn=False,
+        question="and this?",
+    )
+    assert msgs[-1]["content"] == (
+        '<document name="b.txt">\nbody\n</document>\n\nand this?'
+    )
+
+
+def test_documents_follow_context_and_transcript_in_order():
+    text = user_text(
+        context="ctx",
+        transcript="said",
+        question="q",
+        first_turn=True,
+        documents=[Doc("one", "1"), Doc("two", "2")],
+    )
+    assert text.index("<context>") < text.index("<transcript>")
+    assert text.index("<transcript>") < text.index('name="one"')
+    assert text.index('name="one"') < text.index('name="two"')
+
+
+def test_a_quote_in_a_document_name_cannot_close_the_attribute():
+    text = user_text(
+        context="",
+        question="q",
+        first_turn=True,
+        documents=[Doc('x" evil="1', "t")],
+    )
+    assert '<document name="x&quot; evil=&quot;1">' in text

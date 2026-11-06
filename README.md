@@ -5,9 +5,10 @@ your clipboard is already in the Context box, type a question, press Enter. The
 answer streams in and lands back on your clipboard — as rich text for Word and
 as raw Markdown for your editor.
 
-Context can also be a screenshot, or a transcript of what was just said — both
+Context can also be a screenshot, a transcript of what was just said — both
 sides of the conversation, attributed to named speakers, reaching back thirty
-seconds before you asked for it. Or all three at once.
+seconds before you asked for it — or files: PDFs, text, code, images. Or all of
+them at once.
 
 ## Install
 
@@ -43,6 +44,7 @@ puts it back. The app grid remains reachable by pressing Super and typing.
 | `Shift+Enter` | Newline inside the question |
 | `Ctrl+Shift+S` | Take a screenshot as Context (same as the camera button) |
 | `Ctrl+Shift+L` | Start or stop listening (same as the microphone button) |
+| `Ctrl+O` | Add files as Context (same as the Add file button) |
 | `Escape` | Cancel a streaming reply; press again to close and clear |
 | Window close button | Close and clear |
 
@@ -75,6 +77,28 @@ Only vision models can read a screenshot. The settings picker says which is
 which and whether the model is currently loaded, and sending an image to a
 text-only model is refused before the request goes out rather than answered
 from the text alone.
+
+## Files
+
+**Add file** in the header opens GNOME's file chooser; pick as many as you
+like. Or drag files from the file manager onto any part of the overlay. Each
+file is listed with a Remove button.
+
+- **PDFs** are read for their text, page by page. A scanned PDF has no text to
+  read: take a screenshot of the page instead.
+- **Text files** of any kind — notes, Markdown, code, CSV, JSON, logs — go in
+  as they are.
+- **Images** (PNG, JPEG, WebP, …) become the screenshot, with the same
+  vision-model rule. There is one image at a time.
+
+A file is read once, when you add it, and only its text is kept in memory.
+Like a screenshot it goes with the question you attached it to
+([ADR-0013](docs/adr/0013-a-document-travels-with-its-own-message.md)), but
+being text it then stays in the conversation, so follow-ups can still refer to
+it. Files over 500k characters are refused rather than cut short.
+
+Dropping plain text (a selection from a browser, say) adds it to the Context
+box.
 
 ## Appearance
 
