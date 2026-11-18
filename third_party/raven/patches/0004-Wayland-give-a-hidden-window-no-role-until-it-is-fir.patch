@@ -1,0 +1,47 @@
+From bf146b30cd5435184f0efa3ca32fe863130d1b27 Mon Sep 17 00:00:00 2001
+From: Laurenz Ruzicka <Laurenz.Ruzicka@ait.ac.at>
+Date: Wed, 18 Nov 2026 11:00:47 +0100
+Subject: [PATCH] Wayland: give a hidden window no role until it is first shown
+
+A window created with R_WINDOW_HIDDEN received its xdg_toplevel at once.
+GNOME Shell tracks an xdg_toplevel as a window even before it has a
+buffer, so an application whose only window starts hidden appeared in the
+dock at startup. Hiding a shown window drops the role, which is why the
+icon went away after the first show and hide.
+
+Defer the role to the first show, the same path a show after a hide
+already takes.
+---
+ src/platform/wayland/wayland_platform.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/platform/wayland/wayland_platform.c b/src/platform/wayland/wayland_platform.c
+index caa1544..7499d9f 100644
+--- a/src/platform/wayland/wayland_platform.c
++++ b/src/platform/wayland/wayland_platform.c
+@@ -2434,12 +2434,17 @@ static rvn_pwindow_t* rvn_wl_window_create(const rvn_pwindow_desc_t* desc) {
+ 	rvn_wl_update_geometry(window);
+ 
+ 	/*
+-	 * The role is given now, whether the window is shown or not: a surface
+-	 * that ever had a buffer (presented by the renderer) can no longer
+-	 * become a window. A hidden window stays without a buffer.
++	 * A window created hidden gets no role until it is first shown. The
++	 * compositor treats an xdg_toplevel as a window even before it has a
++	 * buffer: GNOME Shell lists it, and shows the application in the dock,
++	 * although nothing is on screen. A hidden window is never presented to,
++	 * so its surface stays without a buffer and can take the role later,
++	 * as it does again after every hide.
+ 	 */
+-	rvn_wl_make_toplevel(window);
+-	rvn_wl_wait_configure(window);
++	if (!(desc->flags & R_WINDOW_HIDDEN)) {
++		rvn_wl_make_toplevel(window);
++		rvn_wl_wait_configure(window);
++	}
+ 	return window;
+ }
+ 
+-- 
+2.43.0
+

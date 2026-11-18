@@ -31,6 +31,11 @@ Raven is not on PyPI and its API changes daily, so OverlAI builds it itself:
   With NVIDIA's driver a FIFO present waits forever for a compositor that
   stopped answering (a window hidden right after a frame), which froze the
   Daemon on the next Show, tray Quit included. Worth sending upstream.
+- `0004-Wayland-give-a-hidden-window-no-role-until-it-is-fir` gives a
+  window created hidden its `xdg_toplevel` only when it is first shown.
+  GNOME Shell counts a toplevel as a window before it has a buffer, so the
+  Daemon's hidden Overlay put OverlAI in the dock at login until the first
+  Show and Close dropped the role. Worth sending upstream.
 
 ## Moving the pin
 
