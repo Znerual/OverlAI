@@ -35,7 +35,8 @@ Raven is not on PyPI and its API changes daily, so OverlAI builds it itself:
   window created hidden its `xdg_toplevel` only when it is first shown.
   GNOME Shell counts a toplevel as a window before it has a buffer, so the
   Daemon's hidden Overlay put OverlAI in the dock at login until the first
-  Show and Close dropped the role. Worth sending upstream.
+  Show and Close dropped the role. Sent upstream as
+  [Raven#220](https://github.com/oscar-soirey/Raven/pull/220).
 
 ## Moving the pin
 
