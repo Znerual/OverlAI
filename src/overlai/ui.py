@@ -81,6 +81,8 @@ class Overlay:
         self._sheet_id = 0
         self._picking = False
         self._capture_cancellable = None
+        # The picker is gone but its file may still arrive; see take_shot.
+        self._capture_late = False
         self._catalog: dict[str, ModelInfo] = {}
         # Which Backend the catalog describes, and which fetch may replace it.
         self._catalog_source: tuple[str, str] | None = None
@@ -423,7 +425,11 @@ class Overlay:
         While a Capture is pending the Overlay is hidden and the picker owns
         the screen, so the Hotkey is the only way left to abandon it.
         """
-        if self._capturing and self._capture_cancellable is not None:
+        if (
+            self._capturing
+            and not self._capture_late
+            and self._capture_cancellable is not None
+        ):
             self._capture_cancellable.cancel()
             return
         if self.get_visible():
@@ -457,6 +463,9 @@ class Overlay:
 
     def clear(self) -> None:
         self.conversation.clear()
+        if self._capture_late:
+            # The Shot still on its way belongs to the sheet being emptied.
+            self._capture_cancellable.cancel()
         self.set_shot(None)
         self.set_transcript(None)
         self.set_documents([])
@@ -541,12 +550,30 @@ class Overlay:
         from gi.repository import Gio
 
         self._capturing = True
-        self._capture_cancellable = Gio.Cancellable()
+        self._capture_late = False
+        cancellable = self._capture_cancellable = Gio.Cancellable()
+        waiting = "Waiting for the screenshot…"
         self.status.set_text("Select an area…")
         self.set_visible(False)
 
+        def late() -> None:
+            # Come back now rather than after the wait: if the user pressed
+            # Escape in the picker, no file is ever going to arrive.
+            self._capture_late = True
+            self.status.set_text(waiting)
+            self.restore_overlay()
+
         def done(shot: Shot | None, error: str | None) -> None:
+            was_late, self._capture_late = self._capture_late, False
             self._capturing = False
+            if was_late:
+                # Already Restored, and perhaps Hidden, Cleared or sent since.
+                if shot is not None and not cancellable.is_cancelled():
+                    self.set_shot(shot)
+                    error = f"Screenshot attached ({shot.label()})."
+                if self.status.get_text() == waiting:
+                    self.status.set_text(error or "")
+                return
             if shot is not None:
                 self.set_shot(shot)
                 self.status.set_text(f"Screenshot attached ({shot.label()}).")
@@ -564,12 +591,14 @@ class Overlay:
             self.status.set_text(f"Screenshot failed: {error}")
             self.restore_overlay()
 
-        cancellable = self._capture_cancellable
-
         def start() -> None:
             # On the GLib thread: the portal answers on GLib's main loop.
             try:
-                take_shot(lambda *result: ui_call(done, *result), cancellable)
+                take_shot(
+                    lambda *result: ui_call(done, *result),
+                    cancellable,
+                    lambda: ui_call(late),
+                )
             except Exception as error:
                 ui_call(failed, error)
 

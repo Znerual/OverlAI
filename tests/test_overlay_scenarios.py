@@ -259,6 +259,55 @@ def test_a_capture_that_cannot_start_gives_the_window_back(overlay, monkeypatch)
     assert "no desktop portal" in overlay.status.get_text()
 
 
+def late_capture(overlay, monkeypatch):
+    """Start a Capture the portal has failed, whose file may still arrive."""
+    calls = []
+    monkeypatch.setattr(ui, "take_shot", lambda *args: calls.append(args))
+    overlay.capture()
+    wait_for(lambda: calls)
+    on_done, cancellable, on_late = calls[0]
+    on_late()
+    wait_for(lambda: overlay._capture_late)
+    return on_done, cancellable
+
+
+def test_a_late_shot_is_attached_to_the_restored_overlay(overlay, monkeypatch):
+    on_done, _cancellable = late_capture(overlay, monkeypatch)
+    assert overlay.get_visible()
+
+    shot = a_shot()
+    on_done(shot, None)
+    wait_for(lambda: not overlay._capturing)
+
+    assert overlay.shot is shot
+    assert "Screenshot attached" in overlay.status.get_text()
+
+
+def test_a_late_shot_does_not_bring_back_a_hidden_overlay(overlay, monkeypatch):
+    on_done, cancellable = late_capture(overlay, monkeypatch)
+    overlay.toggle()
+    assert not overlay.get_visible()
+    assert not cancellable.is_cancelled()
+
+    shot = a_shot()
+    on_done(shot, None)
+    wait_for(lambda: not overlay._capturing)
+
+    assert overlay.shot is shot
+    assert not overlay.get_visible()
+
+
+def test_a_late_shot_does_not_land_on_a_cleared_sheet(overlay, monkeypatch):
+    on_done, cancellable = late_capture(overlay, monkeypatch)
+    overlay.close_overlay()
+    assert cancellable.is_cancelled()
+
+    on_done(a_shot(), None)
+    wait_for(lambda: not overlay._capturing)
+
+    assert overlay.shot is None
+
+
 # ---------- listening ----------
 
 

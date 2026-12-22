@@ -5,8 +5,11 @@ GNOME's own screenshot picker, so area selection across three monitors — one o
 them fractionally scaled — is the compositor's problem rather than ours.
 """
 
+import gettext
+import time
 from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
 
 import gi
 
@@ -17,6 +20,14 @@ from .shot import Shot
 
 # Downscaling only kicks in for absurd inputs; see ADR-0007.
 _MAX_EDGE_WHEN_OVERSIZED = 2560
+
+# How long a screenshot may still arrive after the portal reported a failure,
+# and how often to look. Encoding a dense 4K grab takes GNOME Shell 2 to 3 s.
+_LATE_SECONDS = 5.0
+_LATE_POLL_MS = 50
+
+# The last chunk of every PNG: without it the file is still being written.
+_PNG_END = b"IEND\xaeB`\x82"
 
 _portal: Xdp.Portal | None = None
 
@@ -38,6 +49,7 @@ def _get_portal() -> Xdp.Portal:
 def take_shot(
     on_done: Callable[[Shot | None, str | None], None],
     cancellable: Gio.Cancellable | None = None,
+    on_late: Callable[[], None] | None = None,
 ) -> None:
     """Ask the portal for an interactive screenshot.
 
@@ -49,7 +61,15 @@ def take_shot(
     Wayland toplevel is unmapped and cannot be exported as a parent handle —
     attempting it makes GDK complain and the request never reaches the portal.
     GNOME's picker is shell-level and needs no parent anyway.
+
+    GNOME Shell 46 reports a failure whenever encoding the PNG outlasts the
+    picker's 200 ms closing animation, and saves the file regardless. Escape in
+    the picker looks exactly the same from here. So on a failure ``on_late`` is
+    called at once, the screenshots folder is watched for a few seconds, and
+    ``on_done`` follows with whatever turned up.
     """
+    folder = _screenshots_folder()
+    before = _pngs(folder)
 
     def finished(portal: Xdp.Portal, result: Gio.AsyncResult, _data=None) -> None:
         try:
@@ -57,6 +77,10 @@ def take_shot(
         except GLib.Error as error:
             if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
                 on_done(None, None)
+            elif error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED):
+                if on_late is not None:
+                    on_late()
+                _await_late_file(folder, before, on_done, cancellable)
             else:
                 on_done(None, f"Screenshot failed: {error.message}")
             return
@@ -73,6 +97,47 @@ def take_shot(
     _get_portal().take_screenshot(
         None, Xdp.ScreenshotFlags.INTERACTIVE, cancellable, finished, None
     )
+
+
+def _screenshots_folder() -> Path:
+    """Where GNOME Shell saves screenshots; it translates the folder's name."""
+    pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+    shell = gettext.translation("gnome-shell", "/usr/share/locale", fallback=True)
+    return Path(pictures or GLib.get_home_dir()) / shell.gettext("Screenshots")
+
+
+def _pngs(folder: Path) -> set[Path]:
+    # A folder that does not exist yet simply holds nothing.
+    return set(folder.glob("*.png"))
+
+
+def _await_late_file(
+    folder: Path,
+    before: set[Path],
+    on_done: Callable[[Shot | None, str | None], None],
+    cancellable: Gio.Cancellable | None,
+) -> None:
+    """Watch ``folder`` for a PNG that was not there before the Capture."""
+    deadline = time.monotonic() + _LATE_SECONDS
+
+    def poll() -> bool:
+        if cancellable is not None and cancellable.is_cancelled():
+            on_done(None, None)
+            return GLib.SOURCE_REMOVE
+        try:
+            for path in sorted(_pngs(folder) - before):
+                if path.read_bytes().endswith(_PNG_END):
+                    on_done(_load_and_delete(path.as_uri()), None)
+                    return GLib.SOURCE_REMOVE
+        except Exception as error:
+            on_done(None, f"Could not read the screenshot: {error}")
+            return GLib.SOURCE_REMOVE
+        if time.monotonic() >= deadline:
+            on_done(None, "No screenshot was taken.")
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    GLib.timeout_add(_LATE_POLL_MS, poll)
 
 
 def _load_and_delete(uri: str) -> Shot:
