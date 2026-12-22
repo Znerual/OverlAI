@@ -66,7 +66,9 @@ def take_shot(
     picker's 200 ms closing animation, and saves the file regardless. Escape in
     the picker looks exactly the same from here. So on a failure ``on_late`` is
     called at once, the screenshots folder is watched for a few seconds, and
-    ``on_done`` follows with whatever turned up.
+    ``on_done`` follows with whatever turned up. After Escape that may be a
+    screenshot the user took for something else, and nothing in the file tells
+    the two apart, so a late file goes to the trash instead of being deleted.
     """
     folder = _screenshots_folder()
     before = _pngs(folder)
@@ -127,7 +129,7 @@ def _await_late_file(
         try:
             for path in sorted(_pngs(folder) - before):
                 if path.read_bytes().endswith(_PNG_END):
-                    on_done(_load_and_delete(path.as_uri()), None)
+                    on_done(_load_and_trash(path.as_uri()), None)
                     return GLib.SOURCE_REMOVE
         except Exception as error:
             on_done(None, f"Could not read the screenshot: {error}")
@@ -148,11 +150,32 @@ def _load_and_delete(uri: str) -> Shot:
     between Capture and send.
     """
     gfile = Gio.File.new_for_uri(uri)
-    _ok, contents, _etag = gfile.load_contents(None)
+    shot = _load(gfile)
     # Not ours to insist on: some portal backends clean up after themselves.
     with suppress(GLib.Error):
         gfile.delete(None)
+    return shot
 
+
+def _load_and_trash(uri: str) -> Shot:
+    """Read a file that may not be ours, and remove it so it can be restored.
+
+    Where there is no trash, the file stays: clutter is better than losing a
+    screenshot the user took for another purpose.
+    """
+    gfile = Gio.File.new_for_uri(uri)
+    shot = _load(gfile)
+    with suppress(GLib.Error):
+        _trash(gfile)
+    return shot
+
+
+def _trash(gfile: Gio.File) -> None:
+    gfile.trash(None)
+
+
+def _load(gfile: Gio.File) -> Shot:
+    _ok, contents, _etag = gfile.load_contents(None)
     shot = Shot.from_png(bytes(contents))
     return _downscale(shot) if shot.is_oversized else shot
 

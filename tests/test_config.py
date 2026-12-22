@@ -8,7 +8,7 @@ def test_the_default_is_one_lm_studio_preset_that_is_selected():
     assert [preset.name for preset in config.presets] == ["LM Studio"]
     preset = config.preset
     assert preset.name == "LM Studio"
-    assert preset.base_url == "http://10.103.251.185:11242/v1"
+    assert preset.base_url == "http://localhost:1234/v1"
     assert preset.model == "qwen3.8-27b"
     assert preset.quant == "q6_k_xl"
     assert preset.temperature == pytest.approx(0.3)

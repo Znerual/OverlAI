@@ -25,6 +25,9 @@ transcripts. Building Raven needs a C compiler and a few headers:
 sudo apt install build-essential cmake git libx11-dev libwayland-dev \
   libxkbcommon-dev libvulkan1 python3-gi gir1.2-xdp-1.0
 ```
+The first Preset expects LM Studio on this machine (`http://localhost:1234/v1`).
+For a remote server, change its Base URL in the settings.
+
 It reads `$LM_STUDIO_API_KEY` from your environment once and copies it into
 the first Preset in `~/.config/overlai/config.toml`; after that the variable is
 never read again, so it cannot leak to another Preset's Backend.
@@ -65,6 +68,11 @@ can paste a config file *and* show the error dialog complaining about it.
 
 The screenshot is held in memory only: the portal's file is deleted as soon as
 it's read, and nothing is written to disk.
+
+One exception: GNOME sometimes reports a failure and saves the file anyway. The
+overlay then takes the next file that appears within five seconds. Pressing
+Escape in the picker looks the same, so that file could be a screenshot you took
+for something else. It is therefore moved to the trash, where you can restore it.
 
 Two things worth knowing. A full-screen grab costs about 4100 prompt tokens and
 ~8s of prefill before the first token arrives — roughly four times an area grab,
@@ -144,10 +152,11 @@ Two things worth knowing before you turn it on:
   hear what that machine hears. Without it, the microphone button is hidden and
   nothing else changes.
 
-The installer checks for a CUDA GPU with enough free memory and a Hugging Face
+The AudioAgent repository is not public at the moment; without access to it, the
+installer skips this step. It also checks for a CUDA GPU with enough free memory and a Hugging Face
 token with the [pyannote terms](https://hf.co/pyannote/speaker-diarization-community-1)
 accepted — either `$HF_TOKEN` or the one `huggingface-cli login` cached — and
-skips the whole step cleanly if either is missing. Install it later with
+skips the whole step cleanly if any of these is missing. Install it later with
 `OVERLAI_WITH_AUDIO=yes ./install.sh`, or point the installer at a checkout you
 already have with `AUDIOAGENT_DIR=/path/to/AudioAgent`.
 

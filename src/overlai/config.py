@@ -57,7 +57,7 @@ class Preset:
     """One named way of asking: a Backend, its token, a Model, and how to ask."""
 
     name: str = DEFAULT_PRESET_NAME
-    base_url: str = "http://10.103.251.185:11242/v1"
+    base_url: str = "http://localhost:1234/v1"
     api_key: str = ""
     model: str = "qwen3.8-27b"
     quant: str = "q6_k_xl"

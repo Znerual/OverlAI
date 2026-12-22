@@ -95,6 +95,19 @@ def folder(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture
+def trash(tmp_path_factory, monkeypatch):
+    """Stands in for the user's trash, which a test must not fill."""
+    bin_ = tmp_path_factory.mktemp("trash")
+
+    def move(gfile):
+        path = gfile.get_path()
+        os.rename(path, bin_ / os.path.basename(path))
+
+    monkeypatch.setattr(capture, "_trash", move)
+    return bin_
+
+
 def run_capture(*, meanwhile=lambda: None, cancellable=None):
     """Take a Shot, running ``meanwhile`` once the portal has failed."""
     loop = GLib.MainLoop()
@@ -116,7 +129,7 @@ def run_capture(*, meanwhile=lambda: None, cancellable=None):
     return results[0], bool(lates)
 
 
-def test_a_file_saved_after_the_portal_failed_becomes_the_shot(folder):
+def test_a_file_saved_after_the_portal_failed_becomes_the_shot(folder, trash):
     old = folder / "old.png"
     old.write_bytes(png_bytes(10, 10))
     raw = png_bytes(120, 80)
@@ -128,9 +141,29 @@ def test_a_file_saved_after_the_portal_failed_becomes_the_shot(folder):
     assert shot.png == raw
     assert not new.exists()
     assert old.exists(), "a screenshot from before the Capture is not ours"
+    # After Escape the file may be a screenshot taken for something else.
+    assert (trash / "new.png").read_bytes() == raw, "it can be restored"
 
 
-def test_a_half_written_file_is_not_read_yet(folder):
+def test_a_late_file_stays_where_there_is_no_trash(folder, monkeypatch):
+    new = folder / "new.png"
+
+    def no_trash(_gfile):
+        raise GLib.Error.new_literal(
+            Gio.io_error_quark(), "no trash", Gio.IOErrorEnum.NOT_SUPPORTED
+        )
+
+    monkeypatch.setattr(capture, "_trash", no_trash)
+
+    (shot, error), _late = run_capture(
+        meanwhile=lambda: new.write_bytes(png_bytes(120, 80)) and None
+    )
+
+    assert shot is not None and error is None
+    assert new.exists()
+
+
+def test_a_half_written_file_is_not_read_yet(folder, trash):
     raw = png_bytes(120, 80)
     new = folder / "new.png"
 

@@ -40,9 +40,9 @@ def test_an_error_payload_in_the_stream_raises():
 
 
 def test_a_refused_connection_mentions_the_host_and_suggests_the_network():
-    request = httpx.Request("POST", "http://10.103.251.185:11242/v1/chat/completions")
+    request = httpx.Request("POST", "http://192.0.2.10:11242/v1/chat/completions")
     message = describe_error(httpx.ConnectError("refused", request=request))
-    assert "10.103.251.185:11242" in message
+    assert "192.0.2.10:11242" in message
     assert "VPN" in message
 
 

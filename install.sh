@@ -175,6 +175,12 @@ install_audioagent() {
   if [[ -z "$reason" && -z "${HF_TOKEN:-}" && ! -s "$HF_TOKEN_CACHE" ]]; then
     reason="no Hugging Face token (accept the terms at https://hf.co/pyannote/speaker-diarization-community-1, then export \$HF_TOKEN or run: huggingface-cli login)"
   fi
+  # The repository is private for now. Asked last, because it needs the network,
+  # and never with a password prompt: a refusal must skip, not stop the install.
+  if [[ -z "$reason" && ! -d "$AUDIOAGENT_DIR/.git" ]] \
+     && ! GIT_TERMINAL_PROMPT=0 git ls-remote "$AUDIOAGENT_REPO" HEAD >/dev/null 2>&1; then
+    reason="no access to $AUDIOAGENT_REPO"
+  fi
   if [[ -n "$reason" ]]; then
     say "Skipping AudioAgent: $reason"
     echo "    OverlAI works without it; the microphone button stays hidden."
